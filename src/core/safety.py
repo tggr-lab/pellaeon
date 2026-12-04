@@ -51,7 +51,14 @@ _CONFIRM_FIRST_WORD = {
     "write": "writes a structure file",
     "export": "writes a scene file",
 }
-_CONFIRM_SUBCOMMANDS = {("log", "save"): "writes a file to disk"}
+_CONFIRM_SUBCOMMANDS = {("log", "save"): "writes a file to disk",
+                        # a prediction request must not silently download ~10 GB of software and weights
+                        ("openfold", "install"): "installs OpenFold (downloads about 10 GB)",
+                        ("boltz", "install"): "installs Boltz (downloads about 15 GB)"}
+_ALWAYS_ASK = {_CONFIRM_SUBCOMMANDS[("openfold", "install")], _CONFIRM_SUBCOMMANDS[("boltz", "install")]}
+_MIN_SUB = {"savelog": 2}
+_MIN_FIRST = {"log": 3}     # `l`, `lo` are linux, lookingglass
+_OTHER_COMMANDS = {"openfold": ("open",)}   # whole words that are another command: `open i` opens a file "i"   # shortest subcommand prefix ChimeraX resolves to the risky one, where not 1
 _SAFE_URL_SUFFIXES = (".pdb", ".cif", ".mmcif", ".ent", ".mol2", ".sdf", ".mol", ".xyz", ".mrc", ".map", ".ccp4",
                       ".mtz", ".fasta", ".fa", ".aln", ".msf", ".pir", ".sto", ".gz", ".png", ".jpg", ".html", ".htm", ".pae")
 
@@ -141,17 +148,42 @@ def _expand_abbreviation(word: str) -> str:
 _WRITE_OPTION_RE = re.compile(r"\b(saveFile|savefile|logFile|outFile|file)\s+\S", re.I)
 
 
+def _unquote_head(cmd: str) -> str:
+    """ChimeraX strips quotes from command words: `log "save" x`, `"openfold" install` are `log save x` and
+    `openfold install`. Unquote the first two words so they are matched like any others."""
+    import shlex
+    stripped = cmd.strip()
+    lead = "~" if stripped.startswith("~") else ""
+    parts = stripped[len(lead):].split(None, 2)
+    if not parts or not any(q in " ".join(parts[:2]) for q in "\"'"):
+        return cmd
+    try:
+        head = [(shlex.split(w) or [""])[0] for w in parts[:2]]
+    except ValueError:
+        return cmd
+    return lead + " ".join(head + parts[2:])
+
+
 def classify(cmd: str) -> Classification:
-    word = _expand_abbreviation(first_word(cmd))
+    original = cmd
+    head = _unquote_head(cmd)      # for matching the command words only; arguments are read as written
+    word = _expand_abbreviation(first_word(head))
     if not word:
-        return Classification(cmd, False)
+        return Classification(original, False)
     if word in ("hbonds", "clashes", "contacts", "distance", "interfaces", "measure", "crosslinks") and _WRITE_OPTION_RE.search(cmd):
-        return Classification(cmd, True, "writes a results file")
+        return Classification(original, True, "writes a results file")
     if word in _CONFIRM_FIRST_WORD:
-        return Classification(cmd, True, _CONFIRM_FIRST_WORD[word])
-    toks = cmd.strip().lstrip("~").split()
-    if len(toks) >= 2 and (word, toks[1].lower()) in _CONFIRM_SUBCOMMANDS:
-        return Classification(cmd, True, _CONFIRM_SUBCOMMANDS[(word, toks[1].lower())])
+        return Classification(original, True, _CONFIRM_FIRST_WORD[word])
+    toks = head.strip().lstrip("~").split()
+    if len(toks) >= 2:
+        # ChimeraX takes unique prefixes of both words (`log sav`, `openf i`, `bol ins`); match any prefix, so a
+        # form ChimeraX would reject at worst asks once more
+        first, sub = toks[0].lower(), toks[1].lower()
+        for (w1, w2), why in _CONFIRM_SUBCOMMANDS.items():
+            # `log s` is `log show` in ChimeraX; `openf i` is `openfold install` (checked in 1.12)
+            if (word == w1 or w1.startswith(first)) and w2.startswith(sub) and len(sub) >= _MIN_SUB.get(w2 + w1, 1) \
+                    and len(first) >= _MIN_FIRST.get(w1, 1) and first not in _OTHER_COMMANDS.get(w1, ()):
+                return Classification(original, True, why)
     if word == "open":
         for target in _open_targets(cmd):
             low = target.lower()
@@ -159,18 +191,19 @@ def classify(cmd: str) -> Classification:
                 if low.endswith(comp):
                     low = low[:-len(comp)]
             if low.endswith((".py", ".pyc", ".cxc", ".cxs")):
-                return Classification(cmd, True, "runs a script or replaces the session: %s" % target)
+                return Classification(original, True, "runs a script or replaces the session: %s" % target)
             if not _is_database_open(target):
-                return Classification(cmd, True, "opens a local file: %s" % target)
-        return Classification(cmd, False)
-    return Classification(cmd, False)
+                return Classification(original, True, "opens a local file: %s" % target)
+        return Classification(original, False)
+    return Classification(original, False)
 
 
 def needs_confirmation(commands: List[str], mode: str) -> List[Classification]:
     """Return the classifications that require the user's OK under ``mode``."""
-    if mode == AUTONOMY_ALL:
-        return []
     cls = [classify(c) for c in commands]
+    if mode == AUTONOMY_ALL:
+        # "never ask" still asks before a multi-gigabyte download
+        return [c for c in cls if c.confirm and c.reason in _ALWAYS_ASK]
     if mode == AUTONOMY_ASK:
         return cls
     return [c for c in cls if c.confirm]

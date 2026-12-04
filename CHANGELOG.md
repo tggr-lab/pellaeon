@@ -2,8 +2,11 @@
 
 Notes for earlier versions are on the [releases page](https://github.com/tggr-lab/pellaeon/releases).
 
-## Unreleased
+## 0.2.15 (2026-12-04)
 
+- Structure prediction from a protein name works for proteins outside the usual model organisms. The UniProt lookup dropped the organism for any organism outside its short built-in list, so a viral protein came back as an unrelated protein from another organism, or as nothing: "coat protein" of satellite tobacco mosaic virus is now P17574, and the SARS-CoV-2 spike is P0DTC2 rather than a rice protein. The organism is now always kept as a filter. A vague organism ("a virus", "bacteria") is asked about instead of guessed; a name that only occurs inside other organisms' names ("jellyfish", "firefly") returns the matches with their organisms, for a choice; more spellings are understood (murine, bovine, the forms of E. coli, scientific names). Lookups for human proteins answer as before.
+- `openfold predict`, `boltz predict`, `esmfold predict` and `alphafold predict` are given the UniProt accession from the lookup, one per chain (`openfold predict P17574,P17574` for a dimer), and ChimeraX fetches the sequence. A predict command whose chain is a protein name, a placeholder (`MSAE...`), a sequence written from memory or an accession nobody looked up is not run; the model is told how to do it instead. A sequence the user pasted, or one taken from an open structure, runs as before.
+- `openfold install` and `boltz install`, which download about 10 and 15 GB, ask first, also in Never ask mode and in any abbreviated or quoted form (`openf i`, `"boltz" install`). `log save` typed as `log sav` or `log "save"` asks too, as `log save` always did.
 - Classic: `pellaeon-classic.zip` is now on the releases page, with the license and third-party notice inside.
 - Classic: long command output no longer stops at 20 lines, which gave wrong counts, and a command Chimera rejects for a missing `spec` now shows as failed.
 - Site: Gemini is the suggested free start; the Mistral entry says a key needs phone verification. Two screenshots no longer show a home path.

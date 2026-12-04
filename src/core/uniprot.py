@@ -22,6 +22,25 @@ _TAXON = {
     "e. coli": 83333, "ecoli": 83333, "escherichia coli": 83333, "arabidopsis": 3702,
     "c. elegans": 6239, "worm": 6239, "chicken": 9031, "cow": 9913, "pig": 9823, "dog": 9615,
 }
+_RELEASED_TAXON_KEYS = frozenset(_TAXON)
+_TAXON.update({
+    # words the query parser produces ("murine TNF", "bovine serum albumin") and common spellings
+    "murine": 10090, "bovine": 9913, "bos taurus": 9913, "rattus norvegicus": 10116, "danio rerio": 7955,
+    "drosophila melanogaster": 7227, "saccharomyces cerevisiae": 559292, "s. cerevisiae": 559292,
+    "budding yeast": 559292, "gallus gallus": 9031, "hen": 9031, "caenorhabditis elegans": 6239,
+    "arabidopsis thaliana": 3702, "sus scrofa": 9823, "canis familiaris": 9615, "canis lupus familiaris": 9615,
+})
+# "a virus", "bacteria": not one organism; a protein name in such a scope is a guess between many
+_GENERIC_ORGANISMS = {"virus", "viruses", "viral", "bacteria", "bacterium", "bacterial", "plant", "plants",
+                      "fungus", "fungi", "phage", "bacteriophage", "archaea", "microbe", "pathogen", "parasite"}
+
+
+def _norm_org(organism: Optional[str]) -> str:
+    """'E. coli', 'E coli', 'e.coli', 'E-coli' -> 'e coli'."""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", (organism or "").lower()).split())
+
+
+_TAXON_NORM = {_norm_org(k): v for k, v in _TAXON.items()}
 
 FEATURE_KINDS_DEFAULT = ["Domain", "Transmembrane", "Topological domain", "Binding site",
                          "Active site", "Site", "Disulfide bond", "Glycosylation", "Signal",
@@ -70,7 +89,7 @@ class UniProtClient:
         o = organism.strip().lower()
         if o.isdigit():
             return int(o)
-        return _TAXON.get(o)
+        return _TAXON.get(o) or _TAXON_NORM.get(_norm_org(o))
 
     _ORGANISM_WORDS = re.compile(r"^\s*(human|mouse|murine|rat|bovine|cow|yeast|chicken|zebrafish|fly|e\.? ?coli)\s+|"
                                  r"\s+(human|mouse|murine|rat|bovine|cow|yeast|chicken|zebrafish|fly)\s*$", re.I)
@@ -106,6 +125,23 @@ class UniProtClient:
         query = query.strip()
         if not query:
             return {"error": "empty query"}
+        if re.sub(r"^(a|an|the|some|any) ", "", _norm_org(organism)) in _GENERIC_ORGANISMS:
+            return {"query": query, "organism": organism, "unresolved": True, "candidates": [],
+                    "note": ("'%s' is not one organism. Ask the user which one (e.g. which virus), then call "
+                             "resolve_protein with that organism and the protein name." % organism)}
+        if _norm_org(organism) not in ("", "human", "homo sapiens", "9606"):
+            # models repeat the organism in the query ("SARS-CoV-2 spike glycoprotein", organism "SARS-CoV-2"):
+            # the organism's words are the filter, not part of the protein's name
+            # Cut it from the text as written ("mouse IL-6" -> "IL-6", not "il 6"), and only at the start or end:
+            # in the middle of a name ("marker mouse receptor") it is part of the name.
+            o = _norm_org(organism).split()
+            if o and not self._ORGANISM_WORDS.search(query):   # the released parser handles "mouse ...", "fly ..."
+                org_re = r"[^A-Za-z0-9]*".join(re.escape(w) for w in o)
+                for pat in (r"^\W*%s(?![A-Za-z0-9])[\W_]*" % org_re, r"[\W_]*(?<![A-Za-z0-9])%s\W*$" % org_re):
+                    cut = re.sub(pat, "", query, count=1, flags=re.I).strip()
+                    if cut and cut != query:
+                        query = cut
+                        break
         # "human ubiquitin": the organism is a filter, not part of the name
         m = self._ORGANISM_WORDS.search(query)
         if m and len(query.split()) > 1:
@@ -115,12 +151,22 @@ class UniProtClient:
             query = (query[:m.start()] + " " + query[m.end():]).strip()
         words = [w for w in query.split() if w.lower() not in self._NOISE_WORDS]
         query = " ".join(words) if words else query
-        key = "resolve3_%s_%s" % (query.lower(), (organism or "").lower())
+        # default-organism answers are unchanged, so they keep the released cache key (cached lookups work offline)
+        # an organism the released table knew gives the released answer (keep its cache); new spellings and
+        # organisms outside the table answer differently now
+        default = _norm_org(organism) in ("", "human", "homo sapiens", "9606") or \
+            (organism or "").strip().lower() in _RELEASED_TAXON_KEYS
+        key = "%s_%s_%s" % ("resolve3" if default else "resolve4", query.lower(), (organism or "").lower())
         hit = self._cached(key)
         if hit is not None:
             return hit
         taxon = self.taxon_id(organism)
         org_clause = " AND (organism_id:%d)" % taxon if taxon else ""
+        if not taxon and organism and organism.strip():
+            # an organism outside the table ("satellite tobacco mosaic virus"): filter by its name at UniProt.
+            # Dropping the filter searched every organism: "coat" became a bacterial spore coat protein and
+            # "spike protein" of SARS-CoV-2 a rice protein.
+            org_clause = ' AND (organism_name:"%s")' % organism.strip().replace('"', "")
         if re.match(r"^[OPQ][0-9][A-Z0-9]{3}[0-9]$|^[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2}$", query.upper()):
             queries = ["(accession:%s)" % query.upper()]
         else:
@@ -194,6 +240,31 @@ class UniProtClient:
                         "length": (r.get("sequence") or {}).get("length"),
                         "reviewed": r.get("entryType", "").startswith("UniProtKB reviewed"),
                     })
+                if not taxon and organism and organism.strip():
+                    # organism_name is a phrase match: "tobacco mosaic virus" also finds the satellite virus. Keep
+                    # the named organism and its strains/subspecies when there are any.
+                    o = _norm_org(organism)
+
+                    def _onames(r: Dict[str, Any]) -> List[str]:
+                        org = r.get("organism") or {}
+                        sci = str(org.get("scientificName") or "")
+                        names = [sci, re.sub(r"\s*\(.*$", "", sci), str(org.get("commonName") or "")]
+                        return [_norm_org(x) for x in names + [str(x) for x in (org.get("synonyms") or [])] if x]
+                    keep = [c for r, c in zip(results, out["candidates"])
+                            if any(n == o or n.startswith(o + " ") for n in _onames(r))]
+                    # none from the named organism: the phrase only occurs inside another one's name (TMV inside
+                    # "satellite tobacco mosaic virus"); its proteins are not what was asked for
+                    if keep:
+                        out["candidates"] = keep
+                    else:
+                        # the phrase only occurs inside other organisms' names: "jellyfish" in "Water jellyfish", but
+                        # also TMV in "satellite tobacco mosaic virus". Show them with their organisms; resolve none.
+                        cands = out["candidates"][:5]
+                        return {"query": query, "organism": organism, "unresolved": True, "candidates": cands,
+                                "note": ("No organism is named exactly '%s'. These matches come from organisms whose names "
+                                         "contain it: %s. If one is what the user meant, use its accession; if unsure, "
+                                         "ask the user." % (organism, "; ".join("%s %s (%s)" % (
+                                             c.get("accession"), c.get("protein_name"), c.get("organism")) for c in cands)))}
                 # UniProt's own order is relevance over all fields; what the user means by a bare name is the
                 # protein called that, not an enzyme acting on it. Rank by name match, then keep five.
                 if exact is None:
@@ -236,7 +307,9 @@ class UniProtClient:
                 return out
         if last_err:
             return {"error": "UniProt request failed: %s" % last_err}
-        return {"error": "No UniProt entry found for '%s' (%s). Try another name or organism." % (query, organism)}
+        return {"error": "No UniProt entry found for '%s' (%s). If the request names another organism (a virus, a "
+                         "plant, a bacterium), call resolve_protein again with that organism and the protein name alone, "
+                         "e.g. query 'coat protein', organism 'satellite tobacco mosaic virus'." % (query, organism)}
 
     def _entry(self, acc: str) -> Dict[str, Any]:
         """The UniProt entry (cached), or {'error': ...}."""

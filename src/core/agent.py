@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import threading
 import time
 import traceback
@@ -244,6 +245,20 @@ def asks_identity(text: str) -> bool:
 WINDOW_CAP = 3
 _WANTS_VIEWER_RE = re.compile(r"\balign(ment|ed)?\b|\bviewer\b|\b(see|show|display|open)\b.{0,20}\bsequences?\b", re.I)
 _HARMLESS_TOOLS = {"Distances", "Log", "Help Viewer", "Command Line Interface", "Pellaeon"}
+
+# A request to predict a structure (not "the AlphaFold predicted structure"): see the resolve_protein hint
+_PREDICT_ASK_RE = re.compile(r"\b(predict|openfold|boltz|esmfold|colabfold)\b", re.I)
+_PREDICTORS = ("openfold", "boltz", "esmfold", "alphafold")
+_ACCESSION_SOURCES = {"resolve_protein", "find_structures", "fetch_annotation", "protein_features", "annotate",
+                      "map_numbering", "get_state", "explain_residue", "mutation_effect"}
+_ACC_RE = re.compile(r"^(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})$")
+# keywords of the four predict commands that take a value (ChimeraX 1.12 docs), lower-cased
+_PREDICT_OPTIONS = {"ligands", "excludeligands", "ligandccd", "ligandsmiles", "foreachsmilesligand", "affinity", "name",
+                    "resultsdirectory", "device", "kernels", "precision", "float16", "steering", "samples", "recycles",
+                    "seed", "seeds", "usemsacache", "msaonly", "open", "installlocation", "wait", "useserver",
+                    "serverhost", "serverport", "subsequence", "residuerange", "chunk", "overlap", "minimize",
+                    "templates", "directory", "uselinuxbinary", "trim", "pae", "dna", "rna"}
+
 
 # Opening what is already open. Asked to "open 4xt3 and color its surface by hydrophobicity" with 4xt3
 # loaded, or to split "this AlphaFold model" into PAE domains, models opened a second copy and then
@@ -1468,6 +1483,14 @@ class Agent:
                     payload = {"hint": "'%s' is a PDB id, not a gene. Just run: open %s" % (q, q.lower())}
                 else:
                     payload = self.executor.resolve_protein(q, str(args.get("organism", "human") or "human"))
+                    if payload.get("accession") and _PREDICT_ASK_RE.search(getattr(self, "_turn_text", "") or ""):
+                        # asked to predict a named protein, models typed a sequence from memory or said "OpenFold
+                        # needs the amino-acid sequence, which I can't retrieve"; the predict commands take the accession
+                        acc = payload["accession"]
+                        payload["predict_input"] = ("For openfold/boltz/alphafold predict give this accession as the chain, one "
+                                                    "per chain: `openfold predict %s` (homodimer `openfold predict %s,%s`); "
+                                                    "esmfold takes one chain. ChimeraX fetches the sequence; never type it."
+                                                    % (acc, acc, acc))
                     for cand in ([payload] if payload.get("accession") else []) + list(payload.get("candidates") or []):
                         if cand.get("accession"):
                             self._verified_accessions.add(str(cand["accession"]).upper())
@@ -2235,6 +2258,112 @@ class Agent:
                 out["note"] += " " + more["note"]
         return out
 
+    def _prediction_input_nudge(self, cmd: str) -> Optional[Dict[str, Any]]:
+        """A nudge, not a boundary. Asked to predict a named protein, models put the protein's name in the command
+        (`openfold predict "satellite tobacco mosaic virus coat protein"`), a placeholder (`MSAE...`), a sequence
+        typed from memory, or an accession nobody looked up. Refuse only those four, with the way to do it; let
+        everything else through. Short peptides and unusual syntax pass by design: this never blocks a command
+        that could be legitimate."""
+        try:
+            words = shlex.split(cmd)
+        except ValueError:
+            words = cmd.split()
+        if len(words) < 3:
+            return None
+        w0, w1 = words[0].lower(), words[1].lower()
+        # `open p x.pdb` is `open`, not `openfold predict`
+        tool = next((t for t in _PREDICTORS if t.startswith(w0) and len(w0) >= 2 and w0 != "open"), None)
+        if not tool or not "predict".startswith(w1):
+            return None
+        hint = ("Give each chain as the UniProt accession from resolve_protein (pass the organism for a non-human "
+                "protein, e.g. organism 'satellite tobacco mosaic virus'), comma-separated, e.g. `%s predict P17574,P17574` "
+                "for a homodimer%s; a chain of an open structure (#1/A) or a sequence the user pasted also works. "
+                "ChimeraX fetches the sequence itself." % (tool, " (esmfold: one chain)" if tool == "esmfold" else ""))
+        typed = re.sub(r"[^A-Z]", "", self._typed_user_text().upper())
+        known = set(self._lookup_accessions())
+        skip = chain_next = False
+        positional = 0
+        for word in words[2:]:
+            if skip:
+                skip = False
+                continue
+            lw = word.lower()
+            if not chain_next and lw.isalpha() and len(lw) >= 4 and ("protein".startswith(lw) or "sequences".startswith(lw)):
+                chain_next = True                 # `protein X`, `sequences X`: X is the chain
+                continue
+            # ChimeraX takes unique prefixes of keywords (`na` is `name`); a value-taking keyword hides its value
+            if not chain_next and lw.isalpha() and any(o.startswith(lw) for o in _PREDICT_OPTIONS):
+                skip = True
+                continue
+            if chain_next:
+                chain_next = False
+            else:
+                # the commands take one chain argument (chains joined by commas) and then only keywords; more bare
+                # words is a name spelled out, which ChimeraX rejects too ("Expected a keyword")
+                positional += 1
+                if positional > 1:
+                    return {"error": "%r looks like part of a protein name: %s predict takes one chain argument, chains "
+                                     "joined by commas, then only keywords. %s" % (word, tool, hint),
+                            "unsourced_sequence": True}
+            for t in ([word] if word[:1] in ("#", "/") else word.split(",")):
+                if t[:1] in ("#", "/"):
+                    continue                      # atom spec (also a quoted union)
+                if " " in t.strip():
+                    return {"error": "%r is a name, not a chain %s predict can take. %s" % (t, tool, hint),
+                            "unsourced_sequence": True}
+                if ":" in t:
+                    # alignment:sequence passes; `A:MVLSPADK...` is a sequence typed behind a chain label
+                    tail = t.split(":", 1)[1].upper()
+                    if len(tail) >= 20 and re.match(r"^[ACDEFGHIKLMNPQRSTVWY]+$", tail) and not self._sequence_sourced(tail, typed):
+                        return {"error": "Do not type a protein sequence into %s predict: one written from memory is almost "
+                                         "always wrong. %s" % (tool, hint), "unsourced_sequence": True}
+                    continue
+                if not t.strip() or t.rstrip().endswith(("...", "\u2026")):
+                    return {"error": "That %s predict has a placeholder instead of a chain. %s" % (tool, hint),
+                            "unsourced_sequence": True}
+                if len(t) >= 20 and re.match(r"^[ACDEFGHIKLMNPQRSTVWY]+$", t.upper()) and not self._sequence_sourced(t.upper(), typed):
+                    return {"error": "Do not type a protein sequence into %s predict: one written from memory is almost "
+                                     "always wrong. %s" % (tool, hint), "unsourced_sequence": True}
+                if _ACC_RE.match(t.upper()) and t.upper() not in known and not re.search(r"\b%s\b" % t.upper(), self._typed_user_text().upper()):
+                    return {"error": "Accession %s was not obtained from resolve_protein or another lookup, so it may be the "
+                                     "wrong protein. %s" % (t.upper(), hint), "unverified_accession": t.upper()}
+        return None
+
+    def _sequence_sourced(self, seq: str, typed: str) -> bool:
+        """A sequence the user typed or a tool returned, or an edit of one (a truncation, a point mutant): it shares
+        a 12-letter stretch with that text. One written from memory rarely does."""
+        tools = re.sub(r"[^A-Z|]", "", "|".join(str(tr.content) for m in self._all_messages() if getattr(m, "role", "") == "tool"
+                                              for tr in m.tool_results_list()
+                                              if not tr.is_error).upper())
+        # every non-error tool output counts (run_python printing a chain's sequence is the usual source): a refused
+        # sequence has no step the model can take to recover, so this check fails open
+        src = typed + "|" + tools
+        return seq in src or any(seq[i:i + 12] in src for i in range(0, len(seq) - 11))
+
+    def _all_messages(self) -> List[Any]:
+        """The conversation including what compaction folded away."""
+        return list(getattr(self, "archived", None) or []) + list(self.conversation or [])
+
+    def _typed_user_text(self) -> str:
+        """What the user wrote in this conversation (read from the conversation, so a reopened chat counts).
+        Pellaeon's own '(system)' messages in the user role do not count."""
+        return "\n".join(m.text() for m in self._all_messages() if getattr(m, "role", "") == "user"
+                         and not m.text().lstrip().startswith("(system)")) + "\n" + (getattr(self, "_turn_text", "") or "")
+
+    def _lookup_accessions(self) -> List[str]:
+        """Accessions that appeared in the results of lookup tools (not in echoes of the model's own commands)."""
+        out: List[str] = []
+        for m in self._all_messages():
+            if getattr(m, "role", "") != "tool":
+                continue
+            for tr in m.tool_results_list():
+                # lookup tools only: command echoes, docs and usage text ("No such command: Q12345") are no source
+                if getattr(tr, "name", "") not in _ACCESSION_SOURCES or tr.is_error:
+                    continue
+                out += re.findall(r"\b(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})\b",
+                                  str(tr.content).upper())
+        return out
+
     def _execute_commands(self, commands: List[str], origin: str = "model", preapproved: bool = False, ignore_stop: bool = False) -> Dict[str, Any]:
         if not commands:
             return {"ok": False, "results": [], "error": "No commands given."}
@@ -2262,6 +2391,11 @@ class Agent:
                     break
             if blocked is not None:      # the inner break only left the accession loop
                 break
+            if origin == "model":
+                why = self._prediction_input_nudge(c)
+                if why:
+                    blocked = (idx, why)
+                    break
             w = first_word(c)
             if origin == "model" and getattr(self, "_impossible_only", False):
                 # "dock this and text me", "order the reagent": models answered with a surface, a recipe
