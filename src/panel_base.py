@@ -1142,6 +1142,7 @@ class PanelBase:
         self.agent.conversation = conversation_from_json(json.dumps(self._images_from_files(doc.get("messages", []), cid)))
         self.agent.archived = conversation_from_json(json.dumps(self._images_from_files(doc.get("archived", []), cid)))
         self.agent.summary = doc.get("summary", "")
+        self.agent.start_at_user_turn()
         self.agent.journal = list(doc.get("journal", []))
         self._conv_id = cid
         self.push({"type": "conversation", "id": cid, "title": doc.get("title", ""), "messages": self._render_messages()})

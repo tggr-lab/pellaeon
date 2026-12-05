@@ -2,6 +2,10 @@
 
 Notes for earlier versions are on the [releases page](https://github.com/tggr-lab/pellaeon/releases).
 
+## 0.2.16 (2026-12-05)
+
+- Gemini no longer fails on every request after a long chat with "HTTP 400: Please ensure that function call turn comes immediately after a user turn or after a function response turn". When a long chat was shortened to fit, the part kept could start with one of the model's tool calls, which Gemini refuses; the shortened chat then stayed below the limit, so every later request failed until ChimeraX restarted. The part kept now always starts at a request, and a chat saved in that state opens without the error.
+
 ## 0.2.15 (2026-12-04)
 
 - Structure prediction from a protein name works for proteins outside the usual model organisms. The UniProt lookup dropped the organism for any organism outside its short built-in list, so a viral protein came back as an unrelated protein from another organism, or as nothing: "coat protein" of satellite tobacco mosaic virus is now P17574, and the SARS-CoV-2 spike is P0DTC2 rather than a rice protein. The organism is now always kept as a filter. A vague organism ("a virus", "bacteria") is asked about instead of guessed; a name that only occurs inside other organisms' names ("jellyfish", "firefly") returns the matches with their organisms, for a choice; more spellings are understood (murine, bovine, the forms of E. coli, scientific names). Lookups for human proteins answer as before.

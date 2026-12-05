@@ -731,6 +731,14 @@ class Agent:
             return self._system + "\n\nEarlier in this conversation (summary):\n" + self.summary
         return self._system
 
+    def start_at_user_turn(self) -> None:
+        """Archive messages before the first user message: a chat saved by 0.2.15 or earlier can open with a tool
+        call, which Gemini refuses on every request (HTTP 400)."""
+        i = next((k for k, m in enumerate(self.conversation) if m.role == "user"), len(self.conversation))
+        if i:
+            self.archived.extend(self.conversation[:i])
+            self.conversation = self.conversation[i:]
+
     def reset(self) -> None:
         self.conversation = []
         self.archived = []
@@ -4195,12 +4203,19 @@ class Agent:
         if (len(self.conversation) < self.config.compact_after_messages
                 and self._estimated_tokens() < self.config.compact_after_tokens):
             return
-        # keep the last 8 messages verbatim; summarise the rest
-        keep = 8
-        old, recent = self.conversation[:-keep], self.conversation[-keep:]
-        # make sure we do not cut between an assistant tool call and its results
-        while recent and recent[0].role == "tool":
-            old.append(recent.pop(0))
+        # keep about the last 8 messages verbatim; summarise the rest. The kept part starts at a user message:
+        # Gemini refuses a history that opens with a function call (HTTP 400 on every later turn), and a cut
+        # after a call would separate it from its results
+        start = max(0, len(self.conversation) - 8)
+        cut = start
+        while cut > 0 and self.conversation[cut].role != "user":
+            cut -= 1
+        if cut == 0:
+            # a long turn reaches back to the start: keep from the next user message instead, if there is one
+            cut = next((k for k in range(start + 1, len(self.conversation)) if self.conversation[k].role == "user"), 0)
+            if cut == 0:
+                return      # one long turn: nothing before it to summarise
+        old, recent = self.conversation[:cut], self.conversation[cut:]
         transcript = []
         for m in old:
             if m.role == "user":
