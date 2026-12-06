@@ -2,6 +2,22 @@
 
 Notes for earlier versions are on the [releases page](https://github.com/tggr-lab/pellaeon/releases).
 
+## 0.3.0 (2026-12-06)
+
+Answers a tool can compute are now computed, and the panel shows where each number came from.
+
+- Letters at positions of a sequence you type ("what triplet is at positions 34-36 of ...") are read by Pellaeon before the model answers, and a reply that states different letters is corrected. A small model on 0.2.16 gave a wrong triplet here. The same holds for the reverse complement, the transcript, the translation and the length of a typed sequence, and for the residue at a position of an open chain; a residue number matches the residue without an insertion code (184 is not 184A).
+- One counting tool answers what used to be worked out by the model from command output: atoms, residues and chains of any spec, counts by residue name, by chain, by element and by secondary structure with percentages, the minimum, maximum and mean of an attribute such as B-factor, base pairs of a duplex, radius of gyration, the closest approach of two sets, the largest distance between any two atoms of a set and the smallest between atoms of different residues, each with the pair.
+- A calculator tool does the arithmetic (ratios, percentages, unit conversions) instead of the model. Its card says the numbers came from the model.
+- A question about the largest or smallest value over every pair of a set is checked after the reply: a value that came from a few measured pairs the model picked is not shown as the answer. The reply says it was not computed over all pairs.
+- Scripts are opt-in. "Allow scripts in this chat" in the panel menu (or "Allow scripts in every chat" in Settings) lets the model propose a Python script for what no tool covers. Each script is shown before it runs, with Run and Don't run, and its result is labelled "from a script". Unlike the built-in tools, a script can change your session and files on your computer, and the card says so. Off by default.
+- A search tool finds PDB entries by description ("open an archaeal tRNA"), and Pellaeon says which entry it chose, or asks when several fit.
+- The panel: each computed value sits on one line under the reply, with what it is out of and a source tag ("computed by ChimeraX", "computed by Pellaeon from the sequence you typed", "from RCSB", "from a script", "arithmetic by Pellaeon on the model's numbers"); a click opens a sentence saying what was computed and the raw data. Undo, Copy command and Run again are buttons under the reply. The steps are folded. The token count is a tooltip unless "Show command details" is on. Replies keep a readable width in a wide panel. The chips above the box that need an open structure hide when nothing is open.
+- Settings: ChatGPT, Gemini and Ollama come first and the other providers are under "More providers". Refresh list says how many models it found. Reasoning effort also applies to Gemini. ChatGPT sign-in lists the gpt-6.2 models.
+- Gemini's suggested model is Gemini 4 Hydrogen. Mistral is no longer listed as free: a key without a paid plan was refused in December 2026.
+- G-U and G-T base pairs are counted only by the wobble geometry.
+- "Make it snow" adds falling snow around what is shown, as one extra model that changes nothing else; "stop the snow" or closing that model ends it. Offered as a chip in December.
+
 ## 0.2.16 (2026-12-05)
 
 - Gemini no longer fails on every request after a long chat with "HTTP 400: Please ensure that function call turn comes immediately after a user turn or after a function response turn". When a long chat was shortened to fit, the part kept could start with one of the model's tool calls, which Gemini refuses; the shortened chat then stayed below the limit, so every later request failed until ChimeraX restarted. The part kept now always starts at a request, and a chat saved in that state opens without the error.

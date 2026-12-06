@@ -17,8 +17,8 @@ text = """Pellaeon adds a chat panel to ChimeraX. Type what you want in plain En
 are lost between these two conformations", "color it by ClinVar variants") and
 Pellaeon runs the ChimeraX commands, lists every command it ran so you can copy
 or re-run it, sends errors back to the model for one corrected attempt, and
-asks before closing, deleting, saving or running scripts. Works with free cloud
-tiers (Mistral, Google Gemini), local models through Ollama (model requests stay
+asks before closing, deleting, saving or running scripts. Works with a free cloud
+tier (Google Gemini), local models through Ollama (model requests stay
 on your computer; structure and annotation fetches contact public databases), and
 paid Anthropic, OpenAI or OpenAI-compatible servers. Pure Python,
 no extra packages. Not affiliated with UCSF."""
@@ -43,6 +43,11 @@ classifiers = ["Development Status :: 4 - Beta"]
 [tool.chimerax.tool.Pellaeon]
 category = "General"
 description = "AI assistant: control ChimeraX in plain English"
+
+# The panel's pellaeon: links (tool.py CUSTOM_SCHEME). Declared so ChimeraX registers the scheme at startup;
+# undeclared, Qt logs "Please register the custom scheme 'pellaeon' via QWebEngineUrlScheme::registerScheme()".
+[tool.chimerax.provider.pellaeon]
+manager = "url_schemes"
 
 [tool.chimerax.command.pellaeon]
 category = "General"

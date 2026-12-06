@@ -24,30 +24,20 @@ PRESETS: List[Dict[str, Any]] = [
         "id": "chatgpt", "provider": "chatgpt", "label": "ChatGPT (Plus/Pro account, no key)", "signin": True,
         "base_url": "https://chatgpt.com/backend-api/codex", "model": "gpt-6-sol",
         "key_env": "", "free": False, "needs_key": False,
-        "models_hint": ["gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra"],
+        "models_hint": ["gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"],
         "blurb": "The easiest start if you have a ChatGPT Plus or Pro account: sign in in the browser, no API key, and gpt-6-sol has the highest score in the feature comparison. "
                  "The same route the Codex CLI uses, within the plan's usage limits. Press Refresh list after signing in.",
         "key_url": "https://chatgpt.com/",
     },
     {
-        "id": "mistral", "provider": "openai", "label": "Mistral (free tier, no credit card)",
-        "base_url": "https://api.mistral.ai/v1", "model": "ministral-8b-latest",
-        "key_env": "MISTRAL_API_KEY", "free": True, "needs_key": True,
-        "models_hint": ["ministral-8b-latest", "ministral-14b-latest", "ministral-3b-latest"],
-        "blurb": "A free key from console.mistral.ai, no credit card, and by far the most room of any free tier: "
-                 "about 190 requests a minute, where the others allow 15 a minute or 50 a day. The Ministral models answer "
-                 "on a free key; mistral-small and mistral-medium need billing. Note that the free tier is for evaluation "
-                 "and Mistral may use your requests to improve their models: for unpublished structures use a local model.",
-        "key_url": "https://console.mistral.ai/api-keys",
-    },
-    {
         "id": "gemini", "provider": "gemini", "label": "Google Gemini (free, nothing to install)",
-        "base_url": "https://generativelanguage.googleapis.com", "model": "gemini-flash-lite-latest",
+        "base_url": "https://generativelanguage.googleapis.com", "model": "gemini-4-hydrogen",
         "key_env": "GOOGLE_API_KEY", "free": True, "needs_key": True,
-        "models_hint": ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-3.8-flash"],
+        "models_hint": ["gemini-4-hydrogen", "gemini-flash-lite-latest", "gemini-flash-latest", "gemini-4-neon"],
         "blurb": "Easiest start: get a free key at aistudio.google.com (2 minutes, no credit card), paste it here. "
-                 "Flash-Lite is the default because the free tier allows it 15 requests a minute, against 5 for Flash; "
-                 "Pellaeon waits and retries when a limit hits. Pro models answer only with billing enabled.",
+                 "Gemini 4 Hydrogen is the default, a stronger model than Flash-Lite that also answers on a free key. Flash-Lite "
+                 "answers faster if Hydrogen feels slow; Pellaeon waits and retries when a rate limit hits. Neon and "
+                 "the Pro models answer only with billing enabled.",
         "key_url": "https://aistudio.google.com/apikey",
     },
     {
@@ -94,6 +84,16 @@ PRESETS: List[Dict[str, Any]] = [
         "blurb": "Very fast answers. The free tier allows 1000 requests a day but only 8000 tokens a minute, "
                  "which is about one Pellaeon request per minute; Pellaeon waits out the limit rather than failing.",
         "key_url": "https://console.groq.com/keys",
+    },
+    {
+        "id": "mistral", "provider": "openai", "label": "Mistral",
+        "base_url": "https://api.mistral.ai/v1", "model": "ministral-8b-latest",
+        "key_env": "MISTRAL_API_KEY", "free": False, "needs_key": True,
+        "models_hint": ["ministral-8b-latest", "ministral-14b-latest", "ministral-3b-latest"],
+        "blurb": "A key from console.mistral.ai. Mistral used to answer the Ministral models on a free key; in December "
+                 "2026 a key without a paid plan was refused (\"You need a subscription\"), so expect to enable billing "
+                 "in the console first. The Ministral models are the small, cheap ones.",
+        "key_url": "https://console.mistral.ai/api-keys",
     },
     {
         "id": "lmstudio", "provider": "openai", "label": "LM Studio / llama.cpp / vLLM (local server)",

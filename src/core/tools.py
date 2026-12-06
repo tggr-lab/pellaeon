@@ -377,6 +377,16 @@ FIND_STRUCTURES = ToolSpec(
      "required": ["accession"]},
 )
 
+SNOW = ToolSpec(
+    "snow",
+    "Make it snow in the 3D view (or stop): small white flakes drift down around what is shown, as one extra model. "
+    "The user's structures are not changed. Only when the user asks for snow.",
+    {"type": "object", "properties": {
+        "amount": {"type": "string", "enum": ["light", "normal", "heavy"], "description": "default 'normal'"},
+        "stop": {"type": "boolean", "description": "true to stop the snow"}},
+     "required": []},
+)
+
 MUTATION_EFFECT = ToolSpec(
     "mutation_effect",
     "Structural effect of a substitution (L99A, Arg175His) in an open structure: places the new side chain's likely "
@@ -390,9 +400,88 @@ MUTATION_EFFECT = ToolSpec(
      "required": ["variant"]},
 )
 
+SEARCH_PDB = ToolSpec(
+    "search_pdb",
+    "Find real PDB entries from a description, when the user names a kind of structure and no id: 'a human tRNA', 'an "
+    "archaeal tRNA', 'a tRNA synthetase-tRNA complex', 'a nucleosome', 'a DNA quadruplex'. Searches the RCSB PDB by text, "
+    "with optional filters, and returns each entry's title, method, resolution, size and its molecules with organism "
+    "and chains. Never recall a PDB id from memory: ids you remember are often another organism or another molecule. "
+    "For the entries of one named protein use resolve_protein and find_structures instead.",
+    {"type": "object", "properties": {
+        "query": {"type": "string", "description": "what to find, a few words: 'tRNA', 'aminoacyl-tRNA synthetase tRNA complex'"},
+        "organism": {"type": "string", "description": "source organism or group of the molecule: 'human', 'archaea', "
+                                                      "'Escherichia coli' (optional)"},
+        "molecule": {"type": "string", "description": "'protein', 'rna' or 'dna': the type of the molecule the organism "
+                                                      "and query describe (optional)"},
+        "method": {"type": "string", "description": "xray, em or nmr (optional)"},
+        "alone": {"type": "boolean", "description": "true for entries holding only that one molecule, no partners (optional)"},
+        "limit": {"type": "integer", "description": "entries to return (default 8)"}},
+     "required": ["query"]},
+)
+
+CALCULATE = ToolSpec(
+    "calculate",
+    "Arithmetic on numbers you already have from the state block or tool results: a sum, difference, mean, ratio, "
+    "percentage, largest or smallest, or a unit change. Use it for every calculation, however simple; never work a "
+    "number out yourself and never leave the user an unevaluated formula. Functions: mean, sum, min, max, median, stdev, "
+    "count, percent(part, whole), sqrt, abs, round, log, log10, exp. Report the result (or one of its rounded forms).",
+    {"type": "object", "properties": {
+        "expression": {"type": "string", "description": "e.g. '(19.895 + 11.785) / 2', 'mean(19.895, 11.785)', 'percent(27, 78)'"},
+        "convert": {"type": "string", "description": "optional unit change of the result: 'A to nm', 'A2 to nm2', 'Da to kDa', "
+                                                     "'deg to rad', 'kcal/mol to kJ/mol'"}},
+     "required": ["expression"]},
+)
+
+COUNT_ATOMS = ToolSpec(
+    "count_atoms",
+    "Exact counts for an atom spec, computed by ChimeraX: atoms, residues, chains and the residues by name (how many "
+    "GLY, HOH, ligands...), with polymer residues counted apart from waters, ligands and ions. With attribute='bfactor' or 'occupancy' also the mean, minimum and maximum over the atoms "
+    "and which atom holds each. Never count items in a list or a log yourself, and never average numbers yourself: you "
+    "miscount. Use it for 'how many glycines in chain A' (spec '#1/A:GLY'), 'how many waters' ('#1:HOH'), 'how many "
+    "atoms in the ligand', 'average B-factor of the CA atoms' ('#1/A@CA', attribute 'bfactor'), 'which residue has the "
+    "highest B-factor', 'which chain has the most histidines' ('#1:HIS'), 'what percentage is helix' ('#1'), 'what "
+    "fraction of chain A is glycine' ('#1/A:GLY'), 'how many GC and AT base pairs' ('#1 & nucleic', field `base_pairs`), "
+    "'radius of gyration of chain A' ('#1/A & protein'), 'largest distance between any two CA atoms of chain A' "
+    "('#1/A@CA', field `largest_distance_A`: the maximum over every pair, with the pair), 'smallest distance between "
+    "any two lysine NZ atoms' ('#1/A:LYS@NZ', field `smallest_distance_between_residues_A`); never measure a few pairs "
+    "you picked and call the largest or smallest of them the answer. "
+    "How many residues carry an insertion code (184A): field `residues_with_insertion_codes`. Not for sequence motifs such as CCA (that is sequence_positions with motif). It changes nothing on screen and does not select.",
+    {"type": "object", "properties": {
+        "spec": {"type": "string", "description": "a ChimeraX atom spec, like '#1/A:GLY', '#1/A@CA', 'ligand', "
+                                                  "'#1 & protein' (protein atoms only) or '#1/A & protein'"},
+        "attribute": {"type": "string", "description": "'bfactor' (pLDDT for predicted models) or 'occupancy' (optional)"},
+        "to": {"type": "string", "description": "a second atom spec (optional): also returns the closest approach between "
+                                                "the two, the smallest distance over all atom pairs, like spec 'ligand' "
+                                                "to '#1/A:189@OD1,OD2' for 'how close does the ligand get to Asp 189'"}},
+     "required": ["spec"]},
+)
+
+SEQUENCE_POSITIONS = ToolSpec(
+    "sequence_positions",
+    "Exact positions in a sequence the user typed (RNA, DNA or protein), counting from 1: the letters at positions "
+    "start..end with their neighbours, every position of a motif, the length and letter counts. Never count positions "
+    "in a sequence yourself, and never retype a sequence to answer: you miscount. Use it for 'what is at position 34', "
+    "'positions 34-36', 'where is GAA', 'how long is this sequence', 'how many G', 'the reverse complement'. "
+    "With chain='#1/A' it answers the same for an open chain: its full sequence, which amino acid or nucleotide a "
+    "residue number is, the residue number of the Nth residue, the last N residues (start=-N), where a motif starts, "
+    "how many residues are missing from the model. Never recite a chain's sequence from memory.",
+    {"type": "object", "properties": {
+        "sequence": {"type": "string", "description": "the sequence, or '' for the one the user typed"},
+        "chain": {"type": "string", "description": "an open chain instead of a typed sequence, like '#1/A' (optional). "
+                                                   "start and end are then answered both as residue numbers and as "
+                                                   "positions counted from the chain start"},
+        "start": {"type": "integer", "description": "first position, counting from 1 (optional). A negative number counts "
+                                                     "from the end: -4 is the last four. Never work out the end yourself"},
+        "end": {"type": "integer", "description": "last position, inclusive (optional; default start)"},
+        "motif": {"type": "string", "description": "letters to find (optional)"},
+        "transform": {"type": "string", "description": "'reverse_complement', 'complement' or 'reverse' of the sequence "
+                                                       "(or of start..end), for a nucleic acid (optional)"}},
+     "required": []},
+)
+
 ALL_TOOLS = [RUN_COMMANDS, COMPARE, COMPARE_CONTACTS, ANNOTATE, FETCH_ANNOTATION, TABLE_OVERLAY, TIDY_LABELS, EXPLAIN_RESIDUE, SAVE_FIGURE, MAP_NUMBERING, APPLY_FIGURE_STYLE, GET_STATE, COMMAND_USAGE, SEARCH_DOCS, RESOLVE_PROTEIN,
              PROTEIN_FEATURES, ASK_USER, RUN_PYTHON, LOOK_AT_VIEW, SEQUENCE_IDENTITY, CLOSE_WINDOWS, MEMBRANE_VIEW, GPCR_STATES, VIEW_AXIS, UNDO_LAST_REQUEST,
-             MUTATION_EFFECT, FIND_STRUCTURES]
+             MUTATION_EFFECT, FIND_STRUCTURES, SEQUENCE_POSITIONS, COUNT_ATOMS, SEARCH_PDB, CALCULATE, SNOW]
 
 
 # Prompt variant "d" (PELLAEON_PROMPT=d): the same tools with one- or two-sentence descriptions. The full
@@ -472,9 +561,21 @@ SHORT_DESCRIPTIONS = {
                        "bound ligands, partners and year, plus the AlphaFold model, sorted by coverage then resolution; needs the "
                        "UniProt accession (resolve_protein first). For which/what structures exist, the best or highest-resolution "
                        "one, or one bound to a ligand or partner; then `open <id>`.",
+    "snow": "Snow in the 3D view, on request: amount light|normal|heavy, or stop=true.",
     "mutation_effect": "Structural effect of a substitution (L99A, Arg175His) in an open structure, wild type checked first: the new "
                        "side chain's likely rotamers, clashes, contacts and partners lost or gained, size and charge change. "
                        "place=true also makes the mutation, only when asked; not a stability or pathogenicity prediction.",
+    "search_pdb": "Find real PDB entries from a description with no id ('an archaeal tRNA', 'a synthetase-tRNA complex'): "
+                  "text search of the RCSB PDB with organism, molecule (protein/rna/dna), method and alone filters. Never "
+                  "recall a PDB id from memory.",
+    "calculate": "Arithmetic on numbers you already have (sum, mean, ratio, percent, min, max, unit change). Use it for every "
+                 "calculation; never compute in your head or leave a formula unevaluated.",
+    "count_atoms": "Exact counts for an atom spec (atoms, residues, chains, residues by name, per chain, helix/strand percentages, base pairs of a duplex, radius of gyration, largest and smallest distance between two of its atoms) and, with attribute "
+                   "'bfactor' or 'occupancy', the mean, min and max and where. Never count a list or average yourself.",
+    "sequence_positions": "Exact letters at positions start..end of a sequence the user typed (counting from 1), every "
+                          "position of a motif, the length, letter counts, the reverse complement. With chain='#1/A' the same for an "
+                          "open chain (its sequence, what a residue number is, the Nth residue, missing residues); start=-N is the last N. Never "
+                          "count positions yourself or recite a chain's sequence from memory.",
 }
 
 
@@ -493,6 +594,11 @@ _GATES = {
     "membrane_view": r"membrane|bilayer|\bopm\b|lipid|extracellular|intracellular|cytoplasm|cytosol|transmembrane|periplasm",
     "view_axis": r"axis|symmetry|\w+fold\b|down the|top view|end[- ]on|side view|look(ing)? (down|along|straight)|along the|broadside|face on",
     "sequence_identity": r"identit|identical|similar|homolog|sequence|percent",
+    "search_pdb": r"\b(open|load|fetch|get|find|show|search)\b.{0,60}\b(structure|complex|pdb|entry|entries|model)|\bpdb\b|"
+                  r"\b(open|load|fetch|find|search for)\s+(a|an|some|any)\b",
+    "calculate": r"average|mean|sum|total|add|differ|ratio|percent|fraction|times|twice|half|convert|\bin (nm|kda|angstrom)|how much (more|less|larger|smaller)|combined|altogether",
+    "count_atoms": r"how many|count|number of|average|mean|highest|lowest|largest|smallest|maxim|minim|b-?factor|plddt|occupanc|percent|fraction|close|near|insertion|base.?pairs?|helix|helical|strand|sheet|which chain|most|radius of gyration|farthest|furthest|far apart|diameter|longest|span",
+    "sequence_positions": r"sequence|position|nucleotide|triplet|codon|motif|complement|residue|amino|\baa\b|peptide|[A-Z]{20}|\b\d+(st|nd|rd|th)\b|\b(first|last) \d+|[ACGTU]{10}",
     "close_windows": r"window|viewer|panel|dialog|close\b.*\b(sequence|alignment)",
     "undo_last_request": r"\bundo|revert|go back|take (it |that )?back|put (it|that) back|as it was|restore|previous (state|view|look)|\bback to\b|roll ?back",
     "apply_figure_style": r"\bstyle\b|look like|same look|lab style|like (my|the) .{0,20}(figure|picture)",
@@ -515,7 +621,7 @@ def shortlist(specs: List[ToolSpec], text: str, used: Optional[set] = None) -> L
 
 def tool_specs(allow_python: bool = False, vision: bool = False,
                tables: bool = False, compact: bool = False, edition: str = "chimerax", mutation: bool = False,
-               structures: bool = False, variant: str = "a") -> List[ToolSpec]:
+               structures: bool = False, variant: str = "a", snow: bool = False) -> List[ToolSpec]:
     """The tools offered to the model this turn.
 
     Every tool costs input tokens on each request, so the ones that only apply in a
@@ -530,11 +636,13 @@ def tool_specs(allow_python: bool = False, vision: bool = False,
         specs.append(TABLE_OVERLAY)
     # tidy_labels and explain_residue are demanded by nudges, map_numbering by a gotcha: a tool the
     # prompt orders the model to call must be on the list, compact or not
-    specs.extend([TIDY_LABELS, EXPLAIN_RESIDUE, MAP_NUMBERING])
+    specs.extend([TIDY_LABELS, EXPLAIN_RESIDUE, MAP_NUMBERING, SEQUENCE_POSITIONS, COUNT_ATOMS, SEARCH_PDB, CALCULATE])
     if edition == "chimerax":
         specs.extend([SEQUENCE_IDENTITY, CLOSE_WINDOWS, MEMBRANE_VIEW, GPCR_STATES, VIEW_AXIS, UNDO_LAST_REQUEST])
         if mutation:   # only when the request names a substitution or a mutation: no cost otherwise
             specs.append(MUTATION_EFFECT)
+        if snow:       # only when the request says snow: every other request sees the same tool list as before
+            specs.append(SNOW)
         if structures:   # only when the request asks which structures exist / the best one / one bound to something
             specs.append(FIND_STRUCTURES)
     if not compact:

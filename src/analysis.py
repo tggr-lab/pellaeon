@@ -474,8 +474,12 @@ def spec_atoms(session, text: str) -> Dict[str, Any]:
         return {"used": ""}
     try:
         results = spec.evaluate(session)
-        return {"used": used.strip(), "atoms": len(results.atoms), "residues": len(results.atoms.unique_residues),
-                "models": len(results.models), "shown": int(results.atoms.displays.sum()) if len(results.atoms) else 0}
+        res = results.atoms.unique_residues
+        out = {"used": used.strip(), "atoms": len(results.atoms), "residues": len(res),
+               "models": len(results.models), "shown": int(results.atoms.displays.sum()) if len(results.atoms) else 0}
+        if 0 < len(res) <= 3:     # what the residues are: a model that selected one residue guessed its type
+            out["names"] = ["%s %s" % (_res_key(r, len(results.models) > 1), r.name) for r in res]
+        return out
     except Exception as e:  # noqa: BLE001
         return {"used": used.strip(), "error": str(e)}
 
@@ -1288,6 +1292,490 @@ def find_sequence(session, seq: str) -> List[str]:
                 hits.append("#%s/%s:%d-%d" % (m.id_string, c.chain_id, a.number, b.number))
                 start = letters.find(seq, start + 1)
     return hits
+
+
+def chain_sequence(session, spec: str) -> Dict[str, Any]:
+    """Read-only: the full sequence of one chain ('#1/A', '/A' or 'A'; SEQRES where the file has it) with the residue
+    number at every position (None where the residue is not in the model). {'error': ...} unless exactly one chain
+    matches."""
+    from chimerax.atomic import AtomicStructure
+    text = (spec or "").strip()
+    m = re.match(r"^(?:#([\d.]+))?\s*/?\s*([A-Za-z0-9]{1,4})$", text)
+    if not m:
+        return {"error": "Give one chain, like '#1/A'."}
+    mid, cid = m.group(1), m.group(2)
+    found = []
+    for mod in session.models.list(type=AtomicStructure):
+        if mid and mod.id_string != mid:
+            continue
+        hits = [c for c in mod.chains if c.chain_id == cid] or [c for c in mod.chains if c.chain_id.upper() == cid.upper()]
+        found += [(mod, c) for c in hits]
+    if not found:
+        return {"error": "No chain %s is open." % text}
+    if len(found) > 1:
+        return {"error": "Several chains match %s: %s. Name the model too." % (
+            text, ", ".join("#%s/%s" % (mod.id_string, c.chain_id) for mod, c in found[:6]))}
+    mod, c = found[0]
+    res = list(c.residues)
+    numbers = [None if r is None else int(r.number) for r in res]
+    codes = [None if r is None else (r.insertion_code or "") for r in res]
+    standard = set(_AA3) | {"A", "C", "G", "U", "DA", "DC", "DG", "DT", "T", "I", "DI", "DU", "N", "DN"}
+    modified: Dict[str, int] = {}
+    for r in res:
+        if r is not None and r.name not in standard:
+            modified[r.name] = modified.get(r.name, 0) + 1
+    return {"chain": "#%s/%s" % (mod.id_string, c.chain_id), "sequence": str(c.characters), "numbers": numbers,
+            "insertion_codes": codes if any(codes) else None,
+            "modified": modified or None,
+            "kind": "protein" if c.polymer_type == 1 else "nucleic",
+            "modelled": sum(1 for r in res if r is not None), "missing": sum(1 for r in res if r is None),
+            "description": (c.description or "")[:80]}
+
+
+def _pct(n: int, d: int) -> float:
+    """n of d as a percentage with one decimal, halves up as the calculate tool rounds them: 5 of 16 is 31.3, where
+    round(31.25, 1) gives 31.2 and the same share had two values."""
+    return ((2000 * int(n) + int(d)) // (2 * int(d))) / 10 if d else 0.0
+
+
+_PURINES = {"A": "A", "DA": "A", "G": "G", "DG": "G"}
+_PYRIMIDINES = {"C": "C", "DC": "C", "U": "U", "DT": "T", "T": "T", "DU": "U"}
+
+
+def _base_pairs(nuc, matched=None) -> Dict[str, Any]:
+    """Watson-Crick and G-U pairs among these nucleotides, found by geometry: purine N1 within 3.3 A of pyrimidine N3,
+    or for a G-U (G-T) wobble pair G N1 within 3.3 A of the O2 and G O6 within 3.5 A of the N3; each base in at most
+    one pair (the closest). Counted here because a model reading one strand's letter counts cannot tell pairs from
+    letters (1BNA answered as 6 GC + 6 AT)."""
+    import numpy as np
+    far = (1e9, 1e9, 1e9)       # stands for an atom the residue lacks: within reach of nothing
+
+    def xyz(r, atom):
+        a = r.find_atom(atom)
+        return a.scene_coord if a is not None else far
+    pur, pyr = [], []
+    for r in nuc:
+        if r.name in _PURINES:
+            a = r.find_atom("N1")
+            if a is not None:
+                pur.append((r, _PURINES[r.name], a.scene_coord, xyz(r, "O6")))
+        elif r.name in _PYRIMIDINES:
+            a = r.find_atom("N3")
+            if a is not None:
+                pyr.append((r, _PYRIMIDINES[r.name], a.scene_coord, xyz(r, "O2")))
+    if not pur or not pyr:
+        return {}
+    pa, qa = np.array([p[2] for p in pur], dtype=float), np.array([q[2] for q in pyr], dtype=float)
+    cand = []
+    for i0 in range(0, len(pa), 256):                  # in chunks: a ribosome must not allocate purines x pyrimidines x 3 at once
+        d = np.linalg.norm(pa[i0:i0 + 256, None, :] - qa[None, :, :], axis=2)
+        ii, jj = np.nonzero(d <= 3.3)
+        # only Watson-Crick combinations here: an A-C contact is no pair, and a G-U or G-T is one only if the wobble
+        # geometry below holds; neither may count or take a base from its real partner
+        cand += [(float(d[i, j]), i0 + int(i), int(j)) for i, j in zip(ii, jj)
+                 if (pur[i0 + int(i)][1], pyr[int(j)][1]) in (("A", "U"), ("A", "T"), ("G", "C"))]
+    # wobble pairs: the G's N1 is bonded to the O2 of the U (or T), its O6 to the N3; N1 and N3 are about 3.9 A apart
+    gi = [i for i, p in enumerate(pur) if p[1] == "G"]
+    uj = [j for j, q in enumerate(pyr) if q[1] in ("U", "T")]
+    if gi and uj:
+        o2, n3 = np.array([pyr[j][3] for j in uj], dtype=float), qa[uj]
+        for k0 in range(0, len(gi), 256):
+            rows = gi[k0:k0 + 256]
+            d1 = np.linalg.norm(pa[rows][:, None, :] - o2[None, :, :], axis=2)
+            d2 = np.linalg.norm(np.array([pur[i][3] for i in rows], dtype=float)[:, None, :] - n3[None, :, :], axis=2)
+            ii, jj = np.nonzero((d1 <= 3.3) & (d2 <= 3.5))
+            cand += [(float(d1[i, j]), rows[int(i)], uj[int(j)]) for i, j in zip(ii, jj)]
+    cand.sort()
+    used_i, used_j, kinds = set(), set(), {}
+    for _dist, i, j in cand:
+        if i in used_i or j in used_j:
+            continue
+        ri, rj = pur[i][0], pyr[j][0]
+        if ri.structure is rj.structure and ri.chain_id == rj.chain_id and abs(ri.number - rj.number) < 3:
+            continue
+        used_i.add(i); used_j.add(j)
+        if matched is not None and ri not in matched and rj not in matched:
+            continue
+        k = pur[i][1] + pyr[j][1]
+        kinds[k] = kinds.get(k, 0) + 1
+    total = sum(kinds.values())
+    if not total:
+        return {}
+    out = {"total": total}
+    out.update(dict(sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0]))))
+    out["method"] = ("pairs found in the 3D structure (purine N1 within 3.3 A of pyrimidine N3; G-U wobble pairs by G N1 "
+                     "to U O2) that include a matched nucleotide; the partner may be on another chain; modified bases "
+                     "are not counted")
+    return out
+
+
+_MAX_PAIR_NUCLEOTIDES = 12000
+
+
+def _base_pairs_by_structure(nuc) -> Dict[str, Any]:
+    """Pairs that include a matched nucleotide, found inside each structure apart (two models opened on top of each
+    other must not pair with each other), partners looked for in the whole structure: asked about one strand
+    ('#1/A'), its pairs are with the other."""
+    total: Dict[str, Any] = {}
+    matched = set(nuc)
+    method = ""
+    for st in sorted({r.structure for r in nuc}, key=lambda s: s.id):
+        everyone = [r for r in st.residues if r.polymer_type == 2]
+        if len(everyone) > _MAX_PAIR_NUCLEOTIDES:
+            # said for any spec in such a model, a single chain too: partners are looked for in the whole model, and
+            # an answer with no base_pairs field reads as "no pairs"
+            return {"not_computed": "#%s has more than %d nucleotides: base pairs are not counted in a model this large"
+                                    % (st.id_string, _MAX_PAIR_NUCLEOTIDES)}
+        one = _base_pairs(everyone, matched)
+        method = one.pop("method", method)
+        for k, v in one.items():
+            total[k] = total.get(k, 0) + v
+    if total:
+        kinds = {k: v for k, v in total.items() if k != "total"}
+        total = dict({"total": total["total"]}, **dict(sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0]))))
+        total["method"] = method
+    return total
+
+
+def _spec_groups(atoms, residues, chains) -> Dict[str, Any]:
+    """The same matched atoms grouped the ways a question asks for: per chain, by secondary structure, by element,
+    and as a share of the model. Computed here so the model never divides or tallies a listing itself."""
+    out: Dict[str, Any] = {}
+    if not len(residues):
+        return out
+    poly = [r for r in residues if r.polymer_type != 0]
+    if 1 < len(chains) <= 30:
+        per: Dict[str, Dict[str, int]] = {}
+        for r in residues:
+            d = per.setdefault("#%s/%s" % (r.structure.id_string, r.chain_id), {"residues": 0, "protein_or_nucleic": 0})
+            d["residues"] += 1
+            d["protein_or_nucleic"] += 1 if r.polymer_type != 0 else 0
+        out["by_chain"] = {k: (v["residues"] if v["residues"] == v["protein_or_nucleic"] else v) for k, v in sorted(per.items())}
+        top = max(per.items(), key=lambda kv: kv[1]["residues"])
+        if sum(1 for v in per.values() if v["residues"] == top[1]["residues"]) == 1:
+            out["chain_with_most"] = top[0]
+    prot = [r for r in poly if r.polymer_type == 1]
+    if prot:
+        h = sum(1 for r in prot if r.is_helix)
+        e = sum(1 for r in prot if r.is_strand)
+        n = len(prot)
+        out["secondary_structure"] = {
+            "of_protein_residues": n, "helix": h, "strand": e, "coil": n - h - e,
+            "percent": {"helix": _pct(h, n), "strand": _pct(e, n), "coil": _pct(n - h - e, n)},
+            "source": "the assignments the model has now (from the file, or from an earlier dssp)"}
+    nuc = [r for r in poly if r.polymer_type == 2]
+    if nuc:
+        # partners are looked for in the whole model: asked about one strand ('#1/A'), its pairs are with the other
+        bp = _base_pairs_by_structure(nuc)
+        if bp:
+            out["base_pairs"] = bp
+    el: Dict[str, int] = {}
+    for name in atoms.element_names:
+        el[name] = el.get(name, 0) + 1
+    if 1 < len(el):
+        out["atoms_by_element"] = dict(sorted(el.items(), key=lambda kv: (-kv[1], kv[0]))[:12])
+    # share of the model: "what percentage of the residues are glycine" is this number, not a division by the model
+    structures = {r.structure for r in residues}
+    whole = sum(int((s.residues.polymer_types != 0).sum()) for s in structures)
+    if poly and whole and len(poly) < whole:
+        out["share_of_model"] = {"protein_or_nucleic_residues_matched": len(poly),
+                                 "protein_or_nucleic_residues_in_model": whole, "percent": _pct(len(poly), whole)}
+        by_chain_whole: Dict[str, int] = {}
+        for s in structures:
+            for r in s.residues:
+                if r.polymer_type != 0:
+                    k = "#%s/%s" % (s.id_string, r.chain_id)
+                    by_chain_whole[k] = by_chain_whole.get(k, 0) + 1
+        mine: Dict[str, int] = {}
+        for r in poly:
+            k = "#%s/%s" % (r.structure.id_string, r.chain_id)
+            mine[k] = mine.get(k, 0) + 1
+        if len(mine) <= 30 and any(mine[k] < by_chain_whole.get(k, 0) for k in mine):
+            out["share_of_each_chain"] = {k: {"matched": mine[k], "of": by_chain_whole.get(k, 0),
+                                              "percent": _pct(mine[k], by_chain_whole.get(k, 0))} for k in sorted(mine)}
+    return out
+
+
+def _closest(session, atoms, to: str) -> Dict[str, Any]:
+    """The closest pair of atoms between the matched atoms and a second spec: "how close does the ligand get to
+    Asp 189" is the minimum over all pairs, not one pair the model happened to pick.
+
+    Specs that overlap: a pair counts unless both of its atoms are in both specs. 'ligand' to '#1/A' with the ligand
+    in chain A is then the ligand to the rest of chain A (not 0 A from an atom to itself, nor a bond inside the
+    ligand); '#1/A' to one of its residues is that residue to the rest of the chain. Only two specs that match the
+    same atoms leave no pair."""
+    from chimerax.core.commands import atomspec
+    import numpy as np
+    try:
+        parsed, used, rest = atomspec.AtomSpecArg.parse(to.strip(), session)
+        if rest.strip():
+            return {"error": "Not an atom spec: '%s'." % to.strip()}
+        other = parsed.evaluate(session).atoms
+    except Exception as e:  # noqa: BLE001
+        return {"error": "Not an atom spec: '%s' (%s)." % (to.strip(), str(e)[:100])}
+    if not len(atoms) or not len(other):
+        return {"error": "One of the two specs matches no atoms."}
+    # the pairs that count: (every first-spec atom, a second-spec atom not in the first) and (a first-spec atom not in
+    # the second, every second-spec atom); together every pair but those with both atoms in the overlap
+    only_other, only_atoms = other.subtract(atoms), atoms.subtract(other)
+    shared = len(other) - len(only_other)
+    blocks = [(x, y) for x, y in ((atoms, only_other), (only_atoms, other)) if len(x) and len(y)] if shared \
+        else [(atoms, other)]
+    if not blocks:
+        return {"error": "Both specs ('%s') match the same atoms; give two specs that do not overlap entirely."
+                         % to.strip()}
+    pairs = len(atoms) * len(other) - shared * shared
+    if pairs > 4_000_000:
+        return {"error": "Too many atom pairs; give smaller specs (a ligand, a residue, a side chain)."}
+    best = None
+    for x, y in blocks:
+        d = np.linalg.norm(x.scene_coords[:, None, :] - y.scene_coords[None, :, :], axis=2)
+        i, j = np.unravel_index(int(d.argmin()), d.shape)
+        if best is None or d[i, j] < best[0]:
+            best = (float(d[i, j]), x[int(i)], y[int(j)])
+
+    def name(x):
+        return "#%s/%s:%d%s@%s (%s)" % (x.structure.id_string, x.residue.chain_id, x.residue.number,
+                                        x.residue.insertion_code or "", x.name, x.residue.name)
+    out = {"to": used.strip(), "distance_A": round(best[0], 3), "between": [name(best[1]), name(best[2])],
+           "pairs_compared": int(pairs), "what": "the smallest distance over every atom pair of the two specs"}
+    if shared:
+        out["what"] += (", leaving out pairs with both atoms in both specs: atoms the specs share are measured to the "
+                        "rest of the other spec only")
+        out["left_out"] = "%d atoms are in both specs; pairs of two of them are not compared" % shared
+    return out
+
+
+def _insertion_coded(residues) -> List[str]:
+    """The residues numbered with an insertion code, as 'A184A'; with the model ('#2/A184A') when the residues are of
+    more than one model, so the same chain in two models is counted twice, like the residue count beside it."""
+    coded = [r for r in residues if (r.insertion_code or "").strip()]
+    many = len({r.structure for r in residues}) > 1
+    return sorted({("#%s/" % r.structure.id_string if many else "") + "%s%d%s" % (r.chain_id, r.number, r.insertion_code)
+                   for r in coded})
+
+
+def _models_note(residues) -> Dict[str, Any]:
+    """Said when the spec matches residues of several models (an NMR ensemble opened as #1.1-#1.20, two copies of an
+    entry): every count is then a sum over them, and '#1' of a 76-residue ensemble of 10 is 760 residues."""
+    ids = sorted({r.structure.id_string for r in residues}, key=lambda x: [int(p) if p.isdigit() else 0 for p in x.split(".")])
+    if len(ids) < 2:
+        return {}
+    return {"models_matched": len(ids),
+            "note_on_models": "The spec matches %d models (%s): every count here is the sum over all of them. For one "
+                              "model give its own id, like '#%s'." % (len(ids), ", ".join("#" + i for i in ids[:6])
+                                                                       + (" ..." if len(ids) > 6 else ""), ids[0])}
+
+
+def _radius_of_gyration(coords, masses) -> Dict[str, float]:
+    """Root-mean-square distance of the atoms from their centre: mass-weighted (about the centre of mass) and with
+    every atom counted once (about the centroid). A model asked for it worked it out from `measure inertia` axes and
+    got it wrong."""
+    import numpy as np
+    xyz = np.asarray(coords, dtype=float).reshape(-1, 3)
+    m = np.asarray(masses, dtype=float).reshape(-1)
+    out = {"unweighted": round(float(np.sqrt(((xyz - xyz.mean(axis=0)) ** 2).sum(axis=1).mean())), 3)}
+    if len(m) == len(xyz) and m.sum() > 0:
+        c = (xyz * m[:, None]).sum(axis=0) / m.sum()
+        out["mass_weighted"] = round(float(np.sqrt((m * ((xyz - c) ** 2).sum(axis=1)).sum() / m.sum())), 3)
+    return out
+
+
+def _rg_of(atoms, what: str) -> Dict[str, Any]:
+    try:
+        masses = atoms.elements.masses
+    except Exception:  # noqa: BLE001
+        masses = []
+    rg = _radius_of_gyration(atoms.scene_coords, masses)
+    return dict(rg, atoms=int(len(atoms)), what=what)
+
+
+EXTENT_BRUTE_MAX = 3000      # atoms compared pair by pair; above this only the convex hull's corners are
+EXTENT_ATOMS_MAX = 200000    # above this not even the hull is tried: a hollow capsid of that size costs seconds for nothing
+
+
+def farthest_pair(coords):
+    """(distance, i, j) of the two points farthest apart, or None for fewer than two. Every pair is compared up to
+    EXTENT_BRUTE_MAX points; above that only the corners of the convex hull, which always hold the farthest pair
+    (None when scipy is missing or the points are flat). Pure arithmetic, tested without ChimeraX."""
+    import numpy as np
+    xyz = np.asarray(coords, float)
+    n = len(xyz)
+    if n < 2:
+        return None
+    idx = np.arange(n)
+    if n > EXTENT_BRUTE_MAX:
+        try:
+            from scipy.spatial import ConvexHull
+            idx = np.unique(ConvexHull(xyz).vertices)
+        except Exception:  # noqa: BLE001
+            return None
+        if len(idx) > 4 * EXTENT_BRUTE_MAX:
+            return None
+    pts = xyz[idx]
+    best = (-1.0, 0, 0)
+    for s in range(0, len(pts), 500):
+        d = np.linalg.norm(pts[s:s + 500, None, :] - pts[None, :, :], axis=2)
+        k = int(d.argmax())
+        i, j = divmod(k, len(pts))
+        if d[i, j] > best[0]:
+            best = (float(d[i, j]), int(idx[s + i]), int(idx[j]))
+    return best
+
+
+def nearest_pair_between_groups(coords, groups):
+    """(distance, i, j) of the two closest points that are in different groups (residues), or None when there is no
+    such pair or there are more than EXTENT_BRUTE_MAX points. Pure arithmetic, tested without ChimeraX."""
+    import numpy as np
+    xyz = np.asarray(coords, float)
+    g = np.asarray(groups)
+    n = len(xyz)
+    if n < 2 or n > EXTENT_BRUTE_MAX or len(set(g.tolist())) < 2:
+        return None
+    best = (float("inf"), 0, 0)
+    for s in range(0, n, 500):
+        d = np.linalg.norm(xyz[s:s + 500, None, :] - xyz[None, :, :], axis=2)
+        d[g[s:s + 500, None] == g[None, :]] = np.inf
+        k = int(d.argmin())
+        a, b = divmod(k, n)
+        if d[a, b] < best[0]:
+            best = (float(d[a, b]), s + a, b)
+    return None if best[0] == float("inf") else best
+
+
+def _spec_extent(atoms, residues=None, polymer: int = 0) -> Dict[str, Any]:
+    """"The largest distance between any two CA atoms of chain A": the maximum over every pair of the matched atoms,
+    with the pair. A model without it measured three pairs it picked and reported the largest.
+    Like the radius of gyration, the main value is over the protein or nucleic atoms when the spec also matches
+    waters and ligands (a ribosome's farthest pair ended on a water), with the all-atoms value beside it.
+    "The smallest distance between any two lysine NZ atoms": the minimum over pairs in different residues (within one
+    residue the closest pair is always a bond)."""
+    if len(atoms) < 2:
+        return {}
+
+    def name(x):
+        return "#%s/%s:%d%s@%s (%s)" % (x.structure.id_string, x.residue.chain_id, x.residue.number,
+                                        x.residue.insertion_code or "", x.name, x.residue.name)
+
+    def largest(sel, what):
+        if len(sel) > EXTENT_ATOMS_MAX:
+            far = None
+        else:
+            far = farthest_pair(sel.scene_coords)
+        if far is None:
+            return {"not_computed": "too many atoms (%d) to compare here; narrow the spec, for example to '@CA' "
+                                    "atoms or to one chain" % len(sel)}
+        return {"distance_A": round(far[0], 3), "between": [name(sel[far[1]]), name(sel[far[2]])], "atoms": int(len(sel)),
+                "what": "the largest distance over every pair of the %d %s (for CA atoms only, use a spec ending in "
+                        "@CA)" % (len(sel), what)}
+
+    out: Dict[str, Any] = {}
+    mixed = residues is not None and polymer and polymer != len(residues)
+    poly = atoms.filter(atoms.residues.polymer_types != 0) if mixed else atoms
+    if mixed and len(poly) > 1:
+        out["largest_distance_A"] = largest(poly, "protein or nucleic atoms, waters and ligands left out")
+        out["largest_distance_with_waters_and_ligands_A"] = largest(atoms, "matched atoms, waters and ligands included")
+    else:
+        out["largest_distance_A"] = largest(atoms, "matched atoms")
+    import numpy as np
+    near = nearest_pair_between_groups(poly.scene_coords, np.array([id(r) for r in poly.residues])) if len(poly) > 1 else None
+    if near is not None:
+        out["smallest_distance_between_residues_A"] = {
+            "distance_A": round(near[0], 3), "between": [name(poly[near[1]]), name(poly[near[2]])], "atoms": int(len(poly)),
+            "what": "the smallest distance over every pair of the %d matched atoms that are in different residues "
+                    "(two atoms of one residue are not compared; bonded neighbours in the chain are, so for a whole "
+                    "chain this is a peptide or backbone bond: name the atoms, like ':LYS@NZ')" % len(poly)}
+    return out
+
+
+def _spec_rg(atoms, residues, polymer: int) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    if len(atoms) > 1:
+        # "the radius of gyration of chain A": over these atoms, and without waters and ligands when the spec has them
+        poly_atoms = atoms.filter(atoms.residues.polymer_types != 0) if polymer != len(residues) else atoms
+        ways = "about their centre of mass (mass_weighted, element masses) and with each atom counted once (unweighted)"
+        if polymer and polymer != len(residues) and len(poly_atoms) > 1:
+            # the radius of gyration of a chain is that of its protein or nucleic atoms: the waters and ligands the spec
+            # also matches are left out of the main value (1ubq /A: 11.8 A; 12.2 A with its 58 waters) and given beside it
+            out["radius_of_gyration_A"] = _rg_of(
+                poly_atoms, "over the %d protein or nucleic atoms, waters and ligands left out, %s" % (len(poly_atoms), ways))
+            out["radius_of_gyration_with_waters_and_ligands_A"] = _rg_of(
+                atoms, "over all %d matched atoms, waters and ligands included" % len(atoms))
+        else:
+            out["radius_of_gyration_A"] = _rg_of(atoms, "over all %d matched atoms, %s" % (len(atoms), ways))
+    return out
+
+
+def spec_numbers(session, spec: str, attribute: str = "", to: str = "") -> Dict[str, Any]:
+    """Read-only: exact counts for an atom spec (atoms, residues, chains, residues by name) and, for a numeric atom
+    attribute ('bfactor', 'occupancy'), its mean, minimum and maximum with the atoms that hold them."""
+    from chimerax.core.commands import atomspec
+    text = (spec or "").strip()
+    try:
+        parsed, used, rest = atomspec.AtomSpecArg.parse(text, session)
+        if rest.strip():
+            return {"error": "Not an atom spec: '%s' (could not read '%s')." % (text, rest.strip()[:40])}
+        atoms = parsed.evaluate(session).atoms
+    except Exception as e:  # noqa: BLE001
+        return {"error": "Not an atom spec: '%s' (%s)." % (text, str(e)[:120])}
+    residues = atoms.unique_residues
+    names: Dict[str, int] = {}
+    for n in residues.names:
+        names[n] = names.get(n, 0) + 1
+    chains = sorted({"#%s/%s" % (r.structure.id_string, r.chain_id) for r in residues})
+    polymer = int(sum(1 for r in residues if r.polymer_type != 0))
+    out: Dict[str, Any] = {"spec": used.strip(), "atoms": int(len(atoms)), "residues": int(len(residues)),
+                           "chains": len(chains), "chain_ids": chains[:40],
+                           "residues_by_name": dict(sorted(names.items(), key=lambda kv: (-kv[1], kv[0]))[:40])}
+    if polymer != len(residues):   # "how many residues in chain A" means the polymer; /A also matches its waters and ligands
+        out["residues"] = {"total": int(len(residues)), "protein_or_nucleic": polymer,
+                           "waters_ligands_ions": int(len(residues)) - polymer}
+    if len(names) > 40:
+        out["residue_names_not_listed"] = len(names) - 40
+    out.update(_models_note(residues))
+    out.update(_spec_groups(atoms, residues, chains))
+    ins = _insertion_coded(residues)
+    if ins:   # numbered with a letter (184A): counted here, a truncated listing was read as "cannot tell"
+        out["residues_with_insertion_codes"] = {"count": len(ins), "which": ins[:60]}
+    try:
+        out.update(_spec_rg(atoms, residues, polymer))
+    except Exception:  # noqa: BLE001
+        pass           # the counts above stand without it
+    try:
+        out.update(_spec_extent(atoms, residues, polymer))
+    except Exception:  # noqa: BLE001
+        pass
+    if (to or "").strip():
+        out["closest_approach"] = _closest(session, atoms, to)
+    attr = (attribute or "").strip().lower().replace("-", "").replace("_", "").replace(" ", "")
+    if attr:
+        attr = {"bfactor": "bfactor", "bfactors": "bfactor", "b": "bfactor", "temperaturefactor": "bfactor",
+                "plddt": "bfactor", "occupancy": "occupancy", "occupancies": "occupancy"}.get(attr)
+        if not attr:
+            out["attribute"] = {"error": "Only 'bfactor' (also pLDDT of a predicted model) and 'occupancy' are available."}
+        elif not len(atoms):
+            out["attribute"] = {"error": "The spec matches no atoms. Protein atoms are 'protein' or '#1 & protein'; "
+                                         "a chain is '#1/A'; one residue type is '#1/A:GLY'."}
+        else:
+            import numpy as np
+
+            def stats(ats):
+                vals = np.asarray(ats.bfactors if attr == "bfactor" else ats.occupancies, dtype=float)
+
+                def at(k):
+                    x = ats[int(k)]
+                    return "#%s/%s:%d%s@%s (%s)" % (x.structure.id_string, x.residue.chain_id, x.residue.number,
+                                                    x.residue.insertion_code or "", x.name, x.residue.name)
+                return {"name": attr, "atoms": int(len(vals)), "mean": round(float(vals.mean()), 3),
+                        "min": round(float(vals.min()), 3), "min_at": at(vals.argmin()),
+                        "max": round(float(vals.max()), 3), "max_at": at(vals.argmax())}
+            out["attribute"] = stats(atoms)
+            if polymer != len(residues) and polymer:
+                # a chain spec also matches its waters and ligands: "the protein's mean B-factor" is this one
+                poly = atoms.filter(atoms.residues.polymer_types != 0)
+                out["attribute"]["over"] = "all %d atoms the spec matches, waters and ligands included" % len(atoms)
+                out["attribute_protein_or_nucleic_only"] = stats(poly)
+    return out
 
 
 def view_axis(session, spec: str = "", axis: str = "short") -> Dict[str, Any]:

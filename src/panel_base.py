@@ -45,6 +45,8 @@ except ImportError:  # classic edition: src/ is on sys.path
     __version__ = "0.1.0"
 
 
+COMPUTED_SUMMARY = "Pellaeon read the sequence you typed, before the model answered"
+
 class PanelBase:
     """Everything the chat panel does that does not depend on the host application."""
 
@@ -71,6 +73,9 @@ class PanelBase:
         self._confirms: Dict[str, Dict[str, Any]] = {}
         self._conv_id = ""
         self._last_state_push = 0.0
+        self._open_calls: Dict[str, Dict[str, Any]] = {}   # tool calls of the running turn still waiting for a result
+        self._stopped_calls: set = set()                     # scripts not run because Stop was pressed, not declined
+        self._last_confirm_stopped = False
 
     def data_path(self, *parts: str) -> str:
         return os.path.join(self.data_dir, *parts)
@@ -124,13 +129,27 @@ class PanelBase:
         self._queued = []
         self.push({"type": "state", "state": self._safe_state()})
         self._push_undo_state()
+        self.push({"type": "scripts_allowed", "on": self._scripts_allowed()})
         if not first or (self.agent and self.agent.conversation):
             # a reloaded page: replay the transcript, busy state and any pending confirmation
             if self.agent and (self.agent.conversation or self.agent.archived):
-                self.push({"type": "conversation", "id": self._conv_id, "title": "", "messages": self._render_messages()})
+                messages = self._render_messages()
+                if self._busy:
+                    # a call still waiting for its result (a script waiting for approval) is replayed below as the live
+                    # step its confirmation and result attach to; the history must not show it a second time
+                    open_ids = set(getattr(self, "_open_calls", {}))
+                    for m in messages:
+                        if m.get("calls"):
+                            m["calls"] = [c for c in m["calls"] if c.get("call_id") not in open_ids]
+                    messages = [m for m in messages if m.get("role") != "assistant" or m.get("calls")
+                                or re.sub(r"<[^>]+>", "", m.get("html") or "").strip()]
+                self.push({"type": "conversation", "id": self._conv_id, "title": "", "messages": messages})
             if self._busy:
                 self.push({"type": "assistant_start", "id": "t%d" % self._turn_id})
                 self.push({"type": "busy", "busy": True})
+                for call_id, c in list(getattr(self, "_open_calls", {}).items()):
+                    # the step a pending confirmation belongs to, so its result still has a place to land
+                    self.push({"type": "tool_start", "id": "t%d" % self._turn_id, "call_id": call_id, "name": c["name"], "args": c["args"]})
             for cid, c in list(self._confirms.items()):
                 self.push({"type": "confirm", "id": "t%d" % self._turn_id, "confirm_id": cid, "commands": c["commands"],
                            "reasons": [""] * len(c["commands"]), "python": bool(c.get("python"))})
@@ -485,9 +504,50 @@ class PanelBase:
             return
         self._save_conversation()
         self._conv_id = ""
+        self._stopped_calls = set()
         if self.agent:
             self.agent.reset()
         self.push({"type": "clear"})
+        self._set_script_permission(False)      # a new chat starts with scripts as the setting says
+
+    def _scripts_allowed(self) -> bool:
+        return bool(getattr(self.settings, "allow_python", False)) or bool(getattr(self, "_runtime_allow_python", False))
+
+    def _set_script_permission(self, runtime_on: bool) -> None:
+        """The chat's script permission: the setting, or 'Allow scripts in this chat'. Applied to the live agent (its tool
+        list is built per turn; its system prompt is built once, so it is rebuilt here) and shown in the menu."""
+        self._runtime_allow_python = bool(runtime_on)
+        on = self._scripts_allowed()
+        agent = self.agent
+        if agent is not None and bool(agent.config.allow_python) != on:
+            agent.config.allow_python = on
+            if not getattr(agent, "_fixed_system", None) and hasattr(agent, "_build_system"):
+                agent._system = agent._build_system()
+        self.push({"type": "scripts_allowed", "on": on})
+
+    def _act_allow_scripts(self, params, payload):
+        """'Allow scripts in this chat': for this chat only, never persisted; a new chat starts with scripts off unless
+        the setting is on."""
+        on = str(params.get("on", (payload or {}).get("on", "1"))).lower() in ("1", "true", "yes", "on")
+        self._set_script_permission(on)
+
+    # view preferences: how the page shows the chat, not what the agent does
+    VIEW_PREFS = ("show_command_details",)
+
+    def _view_prefs(self) -> Dict[str, bool]:
+        return {k: bool(getattr(self.settings, k, False)) for k in self.VIEW_PREFS}
+
+    def _act_set_view(self, params, payload):
+        """'Show command details' in the menu: remembered across sessions."""
+        key = params.get("key", "")
+        if key not in self.VIEW_PREFS:
+            return
+        setattr(self.settings, key, str(params.get("on", "0")).lower() in ("1", "true", "yes", "on"))
+        try:
+            self.settings.save()
+        except Exception as e:  # noqa: BLE001
+            self.log("Pellaeon: could not save the view preference: %s" % e)
+        self.push({"type": "view", "view": self._view_prefs()})
 
     def _act_set_autonomy(self, params, payload):
         mode = params.get("mode", "auto")
@@ -591,6 +651,7 @@ class PanelBase:
             except Exception as e:  # noqa: BLE001
                 self.push({"type": "toast", "kind": "error", "text": "Could not switch provider: %s" % e})
         self.push(self._settings_message())
+        self.push({"type": "scripts_allowed", "on": self._scripts_allowed()})
         if preset.get("signin") and not chatgpt_auth.status(self.secrets)["signed_in"]:
             self.push({"type": "toast", "kind": "warn", "text": "Settings saved. Sign in with ChatGPT before sending a request."})
         else:
@@ -736,6 +797,7 @@ class PanelBase:
                 "chatgpt_account": self._settings_message()["chatgpt_account"],
                 "configured": bool(self.settings.configured),
                 "config": self._config_summary(),
+                "view": self._view_prefs(),
                 "conversations": self._list_conversations()[:20]}
 
     def _settings_message(self) -> Dict[str, Any]:
@@ -770,7 +832,7 @@ class PanelBase:
         options: Dict[str, Any] = {"temperature": float(s.temperature)}
         if preset["provider"] == "ollama":
             options["think"] = bool(s.think)
-        if preset["provider"] in ("anthropic", "chatgpt") and s.effort:
+        if preset["provider"] in ("anthropic", "chatgpt", "gemini") and s.effort:
             options["effort"] = s.effort
         if preset["provider"] == "chatgpt":
             options["token_store"] = self.secrets
@@ -793,14 +855,14 @@ class PanelBase:
         # Groq and OpenRouter meter input tokens per minute and their free tiers fail on rate limits:
         # start with the compact prompt there.
         compact = bool((preset_by_id(getattr(s, "preset", "")) or {}).get("compact_prompt"))
-        cfg = AgentConfig(autonomy=getattr(self, "_runtime_autonomy", None) or s.autonomy, allow_python=bool(s.allow_python), vision=bool(s.vision),
+        cfg = AgentConfig(autonomy=getattr(self, "_runtime_autonomy", None) or s.autonomy, allow_python=bool(s.allow_python) or bool(getattr(self, "_runtime_allow_python", False)), vision=bool(s.vision),
                           docs_per_turn=int(s.docs_per_turn), edition=self.edition, readable_labels=bool(getattr(s, "readable_labels", True)),
                           compact_prompt=compact, initiative=getattr(s, "initiative", "minimal") or "minimal")
         if preset["provider"] == "ollama":
             # keep the conversation well inside the local context window (32k by default)
             cfg.compact_after_tokens = max(8000, int(options.get("num_ctx", 32768) * 0.55))
         cb = Callbacks(on_text_delta=self._on_delta, on_tool_start=self._on_tool_start,
-                       on_tool_result=self._on_tool_result, on_confirm=self._on_confirm,
+                       on_tool_result=self._on_tool_result, on_computed=self._on_computed, on_confirm=self._on_confirm,
                        on_ask_user=self._on_ask_user, on_status=self._on_status, on_recovery=self._on_recovery)
         cfg.learn_fixes = bool(getattr(s, "learn_fixes", True))
         agent = Agent(provider, self.executor, config=cfg, callbacks=cb,
@@ -923,6 +985,8 @@ class PanelBase:
         self._busy = True
         self._cancel = threading.Event()
         self._turn_id += 1
+        self._open_calls = {}
+        self._seg_text = ""
         tid = "t%d" % self._turn_id
         images = list(images or [])
         msg: Dict[str, Any] = {"type": "user_message", "id": tid, "text": text}
@@ -981,6 +1045,7 @@ class PanelBase:
     def _on_delta(self, text: str):
         with self._delta_lock:
             self._delta_buf.append(text)
+            self._seg_text = getattr(self, "_seg_text", "") + text
             if self._delta_scheduled:
                 return
             self._delta_scheduled = True
@@ -997,32 +1062,63 @@ class PanelBase:
     def _flush_deltas_ts(self):
         self.call_soon(self._flush_deltas)
 
-    def _on_tool_start(self, call):
+    def _end_segment(self):
+        """Text streamed before a tool call, a confirmation or a question is finished: send it rendered, as a saved
+        chat shows it (the last segment of a turn comes rendered with assistant_done)."""
         self._flush_deltas_ts()
+        with self._delta_lock:
+            seg, self._seg_text = getattr(self, "_seg_text", ""), ""
+        if seg.strip():
+            self.push_ts({"type": "text_done", "id": "t%d" % self._turn_id, "html": render_markdown(seg)})
+
+    def _on_tool_start(self, call):
+        self._end_segment()
+        if not hasattr(self, "_open_calls"):
+            self._open_calls = {}
+        self._open_calls[call.id] = {"name": call.name, "args": call.args}
         self.push_ts({"type": "tool_start", "id": "t%d" % self._turn_id, "call_id": call.id,
                       "name": call.name, "args": call.args})
 
     def _on_tool_result(self, call, result, payload):
+        getattr(self, "_open_calls", {}).pop(call.id, None)
         msg: Dict[str, Any] = {"type": "tool_result", "id": "t%d" % self._turn_id, "call_id": call.id,
                                "name": call.name, "ok": not result.is_error}
+        if _canonical(call.name) == "run_python" and _declined(result):
+            if getattr(self, "_last_confirm_stopped", False):
+                if not hasattr(self, "_stopped_calls"):
+                    self._stopped_calls = set()
+                self._stopped_calls.add(call.id)
+                msg["stopped"] = True
+            else:
+                msg["declined"] = True
         if call.name == "run_commands" and isinstance(payload, dict):
             msg["results"] = payload.get("results", [])
             msg["error"] = payload.get("error", "")
             msg["skipped"] = bool(payload.get("skipped"))
             msg["not_run"] = payload.get("not_run", [])
         else:
-            msg["summary"] = _summarize_tool(call, result, payload)
-            if call.name in ("compare_structures", "annotate", "table_overlay", "fetch_annotation", "map_numbering", "tidy_labels",
-                             "save_figure") and isinstance(payload, dict):
+            msg["summary"] = _summarize_tool(call, result, payload, stopped=bool(msg.get("stopped")))
+            msg["args"] = call.args or {}
+            if _canonical(call.name) in CARD_TOOLS and isinstance(payload, dict):
                 msg["card"] = {k: v for k, v in payload.items() if k != "commands"}
                 msg["results"] = payload.get("commands", [])
         self.push_ts(msg)
+
+    def _on_computed(self, name: str, args: Dict[str, Any], payload: Dict[str, Any]) -> None:
+        """A value Pellaeon computed before the model answered: shown as a card like a tool's, marked as Pellaeon's."""
+        self._computed_n = getattr(self, "_computed_n", 0) + 1
+        cid = "computed%d_%d" % (self._turn_id, self._computed_n)
+        tid = "t%d" % self._turn_id
+        self.push_ts({"type": "tool_start", "id": tid, "call_id": cid, "name": name, "args": args})
+        self.push_ts({"type": "tool_result", "id": tid, "call_id": cid, "name": name, "ok": True, "args": args,
+                      "computed": True, "summary": COMPUTED_SUMMARY, "card": dict(payload), "results": []})
 
     def _on_confirm(self, commands: List[str], reasons: List[str], python: bool = False) -> Optional[List[str]]:
         cid = "c%d_%d" % (self._turn_id, int(time.time() * 1000))
         entry = {"event": threading.Event(), "result": None, "commands": commands, "python": python}
         self._confirms[cid] = entry
-        self._flush_deltas_ts()
+        self._end_segment()
+        self._last_confirm_stopped = False
         self.push_ts({"type": "confirm", "id": "t%d" % self._turn_id, "confirm_id": cid,
                       "commands": commands, "reasons": reasons, "python": python})
         while not entry["event"].is_set():
@@ -1030,10 +1126,14 @@ class PanelBase:
                 break
             entry["event"].wait(0.2)
         self._confirms.pop(cid, None)
+        if entry["result"] is None and self._cancel.is_set():
+            # Stop, not a decision: the card and the saved chat say "stopped", not "you said no"
+            self._last_confirm_stopped = True
+            self.push_ts({"type": "confirm_done", "confirm_id": cid, "decision": "stop"})
         return entry["result"]
 
     def _on_ask_user(self, question: str, options: List[str]):
-        self._flush_deltas_ts()
+        self._end_segment()
         self.push_ts({"type": "question", "id": "t%d" % self._turn_id, "question": question, "options": options})
 
     def _on_status(self, text: str):
@@ -1059,6 +1159,7 @@ class PanelBase:
                            if m.role == "user" and not m.text().startswith("(system)")), first_user)
         doc = {"id": self._conv_id, "title": first_user[:80], "updated": time.time(),
                "summary": self.agent.summary, "journal": self.agent.journal[-2000:],
+               "stopped_calls": sorted(getattr(self, "_stopped_calls", set())),
                "archived": self._images_to_files(json.loads(conversation_to_json(self.agent.archived))),
                "messages": self._images_to_files(json.loads(conversation_to_json(self.agent.conversation)))}
         try:
@@ -1139,12 +1240,15 @@ class PanelBase:
                 self.push({"type": "toast", "kind": "error", "text": "Could not start: %s" % e})
                 return
         self._save_conversation()
+        self.agent.reset()      # the chat that was open leaves nothing behind (its last requests, its scripts)
         self.agent.conversation = conversation_from_json(json.dumps(self._images_from_files(doc.get("messages", []), cid)))
         self.agent.archived = conversation_from_json(json.dumps(self._images_from_files(doc.get("archived", []), cid)))
         self.agent.summary = doc.get("summary", "")
         self.agent.start_at_user_turn()
         self.agent.journal = list(doc.get("journal", []))
+        self._stopped_calls = set(str(x) for x in (doc.get("stopped_calls") or []))
         self._conv_id = cid
+        self._set_script_permission(False)      # a loaded chat asks again, like a new one
         self.push({"type": "conversation", "id": cid, "title": doc.get("title", ""), "messages": self._render_messages()})
 
     def _render_messages(self) -> List[Dict[str, Any]]:
@@ -1180,17 +1284,48 @@ class PanelBase:
                                 pass
                         else:
                             card = None
-                            if c.name in ("compare_structures", "annotate", "table_overlay", "tidy_labels", "save_figure"):
+                            if _canonical(c.name) in CARD_TOOLS:
                                 try:
                                     card = json.loads(r.content)
-                                    entry["card"] = card
                                 except Exception:
                                     card = None
-                            entry["summary"] = _summarize_tool(c, r, card)
+                                if isinstance(card, dict):
+                                    entry["card"] = {k: v for k, v in card.items() if k != "commands"}
+                                else:
+                                    card = None
+                                    if _canonical(c.name) == "run_python" and _declined(r):
+                                        if c.id in getattr(self, "_stopped_calls", set()):
+                                            entry["stopped"] = True    # Stop was pressed while it waited
+                                        else:
+                                            entry["declined"] = True   # the user said no to this script
+                            entry["summary"] = _summarize_tool(c, r, card, stopped=bool(entry.get("stopped")))
                     calls.append(entry)
+                for k, comp in enumerate((m.meta or {}).get("computed") or []):
+                    if isinstance(comp, dict) and isinstance(comp.get("content"), dict):
+                        calls.append({"name": comp.get("name", ""), "args": comp.get("args") or {}, "call_id": "computed_h%d" % k,
+                                      "ok": True, "computed": True, "card": comp["content"], "summary": COMPUTED_SUMMARY})
                 if m.text().strip() or calls:
-                    rendered.append({"role": "assistant", "html": render_markdown(m.text()), "calls": calls})
+                    rendered.append({"role": "assistant", "html": render_markdown(m.text()), "calls": calls,
+                                     "stopped": m.text().strip() == "(stopped)"})
         return rendered
+
+
+# tools whose result the page shows as a card: the computed answers and the measurement-style results
+CARD_TOOLS = ("compare_structures", "annotate", "table_overlay", "fetch_annotation", "map_numbering", "tidy_labels",
+              "save_figure", "count_atoms", "sequence_positions", "calculate", "search_pdb", "run_python")
+
+
+# names the agent also accepts for a tool (core.agent._TOOL_ALIASES): the page and the cards use the canonical one
+_ALIASES = {"sequence_position": "sequence_positions", "count_atom": "count_atoms"}
+
+
+def _canonical(name: str) -> str:
+    return _ALIASES.get(name, name)
+
+
+def _declined(result) -> bool:
+    """A run_python result that says the script did not run because the confirmation came back empty."""
+    return result is not None and bool(result.is_error) and str(result.content).startswith("The user declined")
 
 
 def _ran_in(result) -> List[Dict[str, Any]]:
@@ -1299,8 +1434,8 @@ def export_lines(agent, edition: str = "chimerax") -> List[str]:
     return lines
 
 
-def _summarize_tool(call, result, payload) -> str:
-    name = call.name
+def _summarize_tool(call, result, payload, stopped: bool = False) -> str:
+    name = _canonical(call.name)
     a = call.args or {}
     if name == "resolve_protein":
         if isinstance(payload, dict) and payload.get("accession"):
@@ -1349,7 +1484,22 @@ def _summarize_tool(call, result, payload) -> str:
                 (", %d reference mismatches" % payload["reference_mismatch"]) if payload.get("reference_mismatch") else "")
         return "Annotation failed" if result is None or result.is_error else "Annotated %s" % a.get("kind", "")
     if name == "run_python":
-        return "Ran Python code" + ("" if not result.is_error else " (failed)")
+        if result is None:
+            return "Script"
+        if _declined(result):
+            return "Script not run: stopped" if stopped else "Script not run: you said no"
+        if result.is_error and not isinstance(payload, dict):
+            return "Script did not run"
+        return "Ran a script" + ("" if not result.is_error else " (failed)")
+    if name == "count_atoms":
+        return "Counted %s" % (a.get("spec") or "atoms")
+    if name == "sequence_positions":
+        return ("Read the sequence of %s" % a["chain"]) if a.get("chain") else "Read the typed sequence"
+    if name == "calculate":
+        return "Calculated %s" % str(a.get("expression") or "")[:60]
+    if name == "search_pdb":
+        n = len(payload.get("entries") or []) if isinstance(payload, dict) else 0
+        return "Searched the PDB for '%s' (%d shown)" % (a.get("query", ""), n)
     if name == "look_at_view":
         return "Looked at the 3D view"
     return name

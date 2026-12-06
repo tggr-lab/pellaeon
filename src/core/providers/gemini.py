@@ -111,6 +111,11 @@ class GeminiProvider(Provider):
             body["tools"] = [{"function_declarations": [
                 {"name": t.name, "description": t.description, "parameters": _clean_schema(t.parameters)}
                 for t in tools]}]
+        # the Reasoning effort setting: low, medium and high are taken by every current model, xhigh only by the
+        # Gemini 4 ones. A level the model refuses is dropped, not fatal.
+        level = str(self.options.get("effort") or "").lower()
+        if level and level not in getattr(self, "_levels_refused", set()):
+            body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": level}
         url = "%s/v1beta/models/%s:streamGenerateContent?alt=sse" % (self.base_url, self.model)
         text_parts: List[str] = []
         calls: List[ToolCall] = []
@@ -150,6 +155,12 @@ class GeminiProvider(Provider):
                             meta = {"thoughtSignature": part["thoughtSignature"]} if part.get("thoughtSignature") else {}
                             calls.append(ToolCall(new_id(), fc.get("name", ""), dict(fc.get("args") or {}), meta))
         except HttpError as e:
+            if e.status == 400 and "thinkingConfig" in body["generationConfig"] and not text_parts and not calls:
+                # this model does not take this level: remember, and send the request once more without it
+                if not hasattr(self, "_levels_refused"):
+                    self._levels_refused = set()
+                self._levels_refused.add(level)
+                return self._stream(system, messages, tools, on_delta, cancel)
             raise ProviderError(self._explain(e))
         except ConnectionError as e:
             raise ProviderError("Could not reach %s: %s" % (self.base_url, e))

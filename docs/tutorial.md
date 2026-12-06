@@ -5,7 +5,7 @@ The full walkthrough takes about twenty minutes: hemoglobin, a residue and its n
 ## Five-minute version
 
 1. In ChimeraX's **Command:** line, paste `toolshed install ChimeraX-Pellaeon` and press Enter, then open **Tools ▸ General ▸ Pellaeon**.
-2. The panel opens on its settings page. Pick **ChatGPT** and sign in if you have a Plus or Pro account (no key), else **Mistral** (free key) or **Ollama** (runs on your computer). Press **Test connection**.
+2. The panel opens on its settings page. Pick **ChatGPT** and sign in if you have a Plus or Pro account (no key), else **Google Gemini** (free key) or **Ollama** (runs on your computer). Press **Test connection**.
 3. Press **Run a first request**: it saves the settings, opens ubiquitin and colors it by chain.
 4. Type these into Pellaeon's message box, one at a time:
 
@@ -47,7 +47,7 @@ Or type `ui tool show Pellaeon` in the command line. Nothing else to install: no
 The panel opens on its settings page. The choices:
 
 - **A ChatGPT Plus or Pro account (recommended if you have one):** pick **ChatGPT**, press **Sign in with ChatGPT**, and sign in in the browser. No key; Pellaeon uses `gpt-6-sol`, the highest score in the feature comparison on [Tested models](models.md).
-- **Nothing to install, free:** pick **Mistral**, click "get a key", sign up at console.mistral.ai, press *Create new key*, and paste it into Pellaeon. Free, no credit card, takes two minutes. Pellaeon uses `ministral-8b-latest`, which the free tier serves at about 190 requests a minute. Google Gemini is an equally good choice at 15 requests a minute; its key comes from AI Studio the same way.
+- **Nothing to install, free:** pick **Google Gemini**, click "get a key", create a key at aistudio.google.com/apikey, and paste it into Pellaeon. Free, no credit card, takes two minutes. Pellaeon uses `gemini-4-hydrogen`; if it feels slow or a rate limit hits often, `gemini-flash-lite-latest` answers faster.
 - **The AI runs on your computer:** pick **Ollama**. Pellaeon checks whether Ollama is installed; if not, it offers the download link (ollama.com, a normal installer). After installing, press **Pull** next to `gemma4:12b` once (8 GB, needs a 12 GB GPU; on a smaller card pull `qwen3:8b`, on a laptop `qwen3:4b` and expect slower answers).
 
 One thing to know before you paste a cloud key. With a local Ollama server, model requests are processed on your computer. Fetching structures and annotations still contacts external databases (PDB, AlphaFold DB, UniProt, ClinVar, ConSurf-DB). With a cloud provider, your request, the list of open models, the current selection, the commands you ran by hand in ChimeraX since your previous request (with their output) and any table you loaded are sent to that provider. Screenshots of the 3D view are shared only when the review-the-view option is enabled in Settings; a picture you attach to a request is sent with it. The free tiers of Mistral and Gemini are evaluation tiers, and both providers may use what you send to improve their models: for unpublished work use Ollama, or check the provider's data-handling terms first ([Mistral](https://mistral.ai/terms), [Google](https://ai.google.dev/gemini-api/terms)).

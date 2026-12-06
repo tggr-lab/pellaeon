@@ -18,20 +18,32 @@
     </div>
   </div>
   <div class="topbar-actions">
-    <select id="autonomy" title="When should Pellaeon ask before running commands?">
-      <option value="ask">Ask every time</option>
-      <option value="auto">Ask for risky ones</option>
-      <option value="all">Never ask</option>
-    </select>
+    <button class="icon-btn text-btn" id="btn-facts" title="Every value computed in this chat, with its source">Facts<span class="pill" id="nfacts">0</span></button>
     <button class="icon-btn" id="btn-undo" disabled title="Nothing to undo yet">&#8630;</button>
-    <button class="icon-btn" id="btn-table" title="Import a table (CSV/TSV) of per-residue values to color the structure by">&#8862;</button>
-    <button class="icon-btn" id="btn-export" title="Export this chat's commands as a ChimeraX script (.cxc)">&#8681;</button>
-    <button class="icon-btn" id="btn-history" title="Past conversations">&#9776;</button>
-    <button class="icon-btn" id="btn-help" title="Help, copy this chat, report a problem">?</button>
     <button class="icon-btn" id="btn-new" title="New chat">&#65291;</button>
-    <button class="icon-btn" id="btn-settings" title="Settings">&#9881;</button>
+    <button class="icon-btn" id="btn-menu" title="More" aria-haspopup="true">&#8943;</button>
   </div>
 </header>
+<div class="menu" id="menu" role="menu" hidden>
+  <button id="m-details" title="Keep tool steps and commands expanded under each reply (remembered)">Show command details <span id="m-details-s" class="muted">off</span></button>
+  <button id="m-scripts" title="Let the model propose Python scripts in this chat; each one asks you first"><span id="m-scripts-l">Allow scripts in this chat</span> <span id="m-scripts-s" class="muted">off</span></button>
+  <hr>
+  <button id="btn-history" title="Past conversations">Past conversations</button>
+  <button id="btn-table" title="Import a table (CSV/TSV) of per-residue values to color the structure by">Import a table…</button>
+  <button id="btn-export" title="Export this chat's commands as a ChimeraX script (.cxc)">Export commands (.cxc)</button>
+  <button id="chip-review" title="The model takes a screenshot, reviews framing, labels and colors, and fixes what it can (needs a vision model and the screenshot setting)">Review the view</button>
+  <button id="chip-bind" title="Bind Alt+click to ask about an atom">Alt+click asks about an atom</button>
+  <button id="btn-settings" title="Settings">Settings</button>
+  <button id="btn-help" title="Help, copy this chat, report a problem">Help and report a problem</button>
+  <hr>
+  <label class="menu-row" title="When should Pellaeon ask before running commands?">Ask before running
+    <select id="autonomy">
+      <option value="ask">every command</option>
+      <option value="auto">risky ones</option>
+      <option value="all">never</option>
+    </select>
+  </label>
+</div>
 
 <div id="scene" class="scene" title="What is open in ChimeraX right now"></div>
 
@@ -41,14 +53,14 @@
     <div id="transcript" class="transcript">
       <div class="welcome" id="welcome">
         <h2>Tell ChimeraX what you want.</h2>
-        <p>Type in plain English, for example:</p>
-        <ul class="examples">
-          <li data-text="open the AlphaFold model of ADRB2 and color residue 113 blue">open the AlphaFold model of ADRB2 and color residue 113 blue</li>
-          <li data-text="show the ligand as spheres and hide the water">show the ligand as spheres and hide the water</li>
-          <li data-text="measure the distance between residues 100 and 150">measure the distance between residues 100 and 150</li>
-          <li data-text="make it look publication ready">make it look publication ready</li>
-        </ul>
-        <p class="muted">Pellaeon shows every command it runs. Risky ones (close, delete, save…) ask first.</p>
+        <p class="muted">Plain English or a ChimeraX command. Risky commands (close, delete, save…) ask first.</p>
+        <div class="examples">
+          <button data-text="open 4hhb and color it by chain">Open 4hhb and color it by chain</button>
+          <button data-needs="chimerax" data-text="how many residues are in each chain?">How many residues are in each chain?</button>
+          <button data-needs="chimerax" data-text="find an archaeal tRNA structure in the PDB">Find an archaeal tRNA structure</button>
+          <button id="chip-snow" data-needs="chimerax" data-text="make it snow" hidden>Make it snow ❄</button>
+        </div>
+        <p class="muted small">Each number in a reply says what it is out of and where it came from. The commands that ran are listed under each reply. Suggested next steps sit just above the input box.</p>
       </div>
     </div>
     <div class="composer">
@@ -61,19 +73,10 @@
         <button class="secondary small" id="sel-why" title="Which command, table or annotation gave this residue its look">Why this color?</button>
       </div>
       <div class="chips" id="chips">
-        <button id="chip-review" title="The model takes a screenshot, reviews framing, labels and colors, and fixes what it can (needs a vision model and the screenshot setting)">Review the view</button>
-        <button id="chip-figure" title="Image + session + script + colors + report (legend, methods, sources, commands) in one folder">Save figure</button>
-        <button data-text="tidy up the labels, they overlap">Tidy labels</button>
-        <button data-text="make it look publication ready">Publication look</button>
-        <button data-text="color by chain">Color by chain</button>
-        <button data-text="show the ligands as sticks and hide water">Show ligands</button>
-        <button data-text="show hydrogen bonds">H-bonds</button>
-        <button data-text="reset the view">Reset view</button>
-        <button id="chip-undo" title="Restores ChimeraX to how it was before your last request">Undo last request</button>
-        <button data-text="compare the two open models and tell me what changed">Compare models</button>
-        <button data-text="show the ClinVar variants on this model">ClinVar variants</button>
-        <button data-text="color the domains and transmembrane regions">Domains</button>
-        <button id="chip-bind" title="Bind Alt+click to ask about an atom">Alt+click = ask</button>
+        <button data-needs-open data-text="tidy up the labels, they overlap">Tidy labels</button>
+        <button id="chip-figure" data-needs-open title="Image + session + script + colors + report (legend, methods, sources, commands) in one folder">Save figure</button>
+        <button data-needs-open data-text="show hydrogen bonds">H-bonds</button>
+        <button id="chip-snow2" data-text="make it snow" hidden>Make it snow ❄</button>
       </div>
       <div class="attachments" id="attachments" hidden></div>
       <div class="input-row">
@@ -91,7 +94,7 @@
     <div class="settings">
       <h2>Choose your AI</h2>
       <p class="muted">Pellaeon sends your requests (and what is open in ChimeraX) to the model you pick. Local models keep everything on your computer.</p>
-      <div id="presets" class="presets"></div>
+      <div id="presets" class="provider-list"></div>
 
       <div class="field">
         <label for="s-model">Model</label>
@@ -107,7 +110,7 @@
         <label for="s-key">API key <a id="key-link" href="#" target="_blank">get a key</a></label>
         <div class="row">
           <input id="s-key" type="password" placeholder="paste your key" autocomplete="off">
-          <button id="btn-showkey" class="secondary" title="Show / hide">&#128065;</button>
+          <button id="btn-showkey" class="secondary" title="Show or hide the key">show</button>
           <button id="btn-clearkey" class="secondary" title="Forget the saved key">clear</button>
         </div>
         <div class="hints" id="key-note"></div>
@@ -123,20 +126,6 @@
         <div class="hints" id="signin-note"></div>
       </div>
 
-      <div class="field" id="f-url">
-        <label for="s-url">Server address</label>
-        <input id="s-url" placeholder="http://localhost:11434">
-      </div>
-
-      <div class="field" id="f-pull">
-        <label>Download a model into Ollama</label>
-        <div class="row">
-          <input id="s-pull" placeholder="gemma4:12b">
-          <button id="btn-pull" class="secondary">Pull</button>
-        </div>
-        <div class="progress" id="pull-progress" hidden><div class="bar"></div><span class="ptext"></span></div>
-      </div>
-
       <div class="field" id="f-chimera" hidden>
         <label>UCSF Chimera connection</label>
         <div class="row">
@@ -147,6 +136,16 @@
         <div class="row"><input id="s-chimera-path" placeholder="path to the chimera executable (auto-detected if empty)"></div>
         <div class="hints" id="chimera-status">In Chimera: Tools ▸ Utilities ▸ RESTServer, then enter the port shown in its Reply Log. Or press Launch Chimera.</div>
       </div>
+
+      <div class="field">
+        <label for="s-autonomy">How much to ask before acting</label>
+        <select id="s-autonomy">
+          <option value="ask">Ask before every command</option>
+          <option value="auto">Run immediately, ask only for risky commands (recommended)</option>
+          <option value="all">Never ask</option>
+        </select>
+      </div>
+      <label class="check"><input type="checkbox" id="s-python"> Allow scripts in every chat (off: allow them per chat from the menu). Each script is shown to you before it runs, with your full ChimeraX access.</label>
       <div class="row wrap">
         <button id="btn-test" class="secondary">Test connection</button>
         <button id="btn-first" class="secondary" title="Saves these settings, opens a small test structure (ubiquitin, 1ubq) and colors it by chain, through the AI, so the whole route is checked">Run a first request</button>
@@ -155,6 +154,20 @@
 
       <details class="advanced">
         <summary>Advanced</summary>
+        <div class="field" id="f-url">
+          <label for="s-url">Server address</label>
+          <input id="s-url" placeholder="http://localhost:11434">
+        </div>
+
+        <div class="field" id="f-pull">
+          <label>Download a model into Ollama</label>
+          <div class="row">
+            <input id="s-pull" placeholder="gemma4:12b">
+            <button id="btn-pull" class="secondary">Pull</button>
+          </div>
+          <div class="progress" id="pull-progress" hidden><div class="bar"></div><span class="ptext"></span></div>
+        </div>
+
         <div class="field">
           <label for="s-initiative">How much should Pellaeon do?</label>
           <select id="s-initiative">
@@ -163,21 +176,12 @@
           </select>
         </div>
         <label class="check" id="f-docking"><input type="checkbox" id="s-docking"> Allow docking the panel into the ChimeraX window</label>
-        <div class="field">
-          <label for="s-autonomy">Before running commands</label>
-          <select id="s-autonomy">
-            <option value="ask">Ask before every command</option>
-            <option value="auto">Run immediately, ask only for risky commands (recommended)</option>
-            <option value="all">Never ask</option>
-          </select>
-        </div>
         <label class="check"><input type="checkbox" id="s-labels" checked> Readable labels: fixed size, drawn on top, white background, keys long enough for their labels (unless the request says otherwise)</label>
         <label class="check"><input type="checkbox" id="s-learn" checked> Remember command fixes across sessions (a refused command and the one that ran instead; kept on this computer) <button type="button" id="btn-learned" class="link">view</button></label>
-        <label class="check"><input type="checkbox" id="s-python"> Allow Python code (always asks first)</label>
         <label class="check"><input type="checkbox" id="s-vision"> Let the model look at screenshots of the 3D view (vision models only)</label>
         <label class="check" id="f-think"><input type="checkbox" id="s-think"> Ollama: let thinking models think (slower, sometimes smarter)</label>
         <div class="field" id="f-effort">
-          <label for="s-effort">Reasoning effort (Claude, ChatGPT)</label>
+          <label for="s-effort">Reasoning effort (Claude, ChatGPT, Gemini)</label>
           <select id="s-effort">
             <option value="">Default</option><option value="low">Low (fast, cheap)</option>
             <option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option>
@@ -230,6 +234,17 @@
         <button id="btn-figure-report" class="secondary" title="The current view at publication size, with a legend, a methods paragraph, the sources and the commands, in one folder">Figure report…</button>
       </div>
       <div class="row end"><button id="btn-cancel-help" class="secondary">Back</button></div>
+    </div>
+  </section>
+  <section id="page-facts" class="page">
+    <div class="settings">
+      <h2>Facts in this chat</h2>
+      <p class="muted" id="facts-empty">Values computed in this chat collect here, each with its source.</p>
+      <table class="facts" id="facts-table" hidden><thead><tr><th>Value</th><th></th><th>Of</th><th>Source</th></tr></thead><tbody id="facts-body"></tbody></table>
+      <div class="row end">
+        <button id="btn-copy-facts" class="secondary" hidden>Copy as table</button>
+        <button id="btn-close-facts" class="secondary">Back to chat</button>
+      </div>
     </div>
   </section>
   <section id="page-history" class="page">

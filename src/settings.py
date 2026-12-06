@@ -32,6 +32,7 @@ class PellaeonSettings(Settings):
         "temperature": 0.2,
         "docs_per_turn": 6,
         "show_tool_details": True,
+        "show_command_details": False,   # view preference: tool steps and commands expanded in the chat
         "last_conversation": "",
         "effort": "",                # Anthropic effort level, "" = default
         "initiative": "minimal",     # "minimal" (do exactly what was asked) or "initiative"

@@ -24,6 +24,7 @@ from .recovery import split_joined, _looks_like_prose
 from .tools import shortlist, tool_specs
 from .beacons import mentions_structures
 from . import effects
+from . import seqtools
 from .annotate import CLINVAR_KINDS
 from .resid import ALIGN_IDENTITY_CHOSEN, ResId
 from .http import Cancelled
@@ -164,6 +165,9 @@ _NOT_SUBST = {"T4L", "A2A", "A1A", "A2B", "S1P", "K2P", "P2Y", "P2X", "M1R", "M2
               "H3R", "H4R", "C5A", "C3A", "E2F", "G1S", "G2M", "S1R", "S2R"}
 
 
+_SNOW_RE = re.compile(r"\bsnow(ing|s|fall|flakes?|y)?\b", re.I)      # "make it snow": the only time the snow tool is offered
+
+
 def mentions_mutation(text: str) -> bool:
     """A request about a substitution: the only time mutation_effect is offered to the model."""
     t = text or ""
@@ -220,6 +224,15 @@ _REMOTE_SCRIPT_RE = re.compile(r"\bhttps?://\S+\.(?:cxc|py|pyc|cxs)(?:\.(?:gz|bz
 # RBVI's own recipes repository defines commands ChimeraX lacks (convexhull, color smooth, ...);
 # 21 entries of our recipe library need it, and the safety gate still asks before it runs.
 _RBVI_RECIPE_RE = re.compile(r"https?://raw\.githubusercontent\.com/rbvi/chimerax-recipes/", re.I)
+_RBVI_URL_RE = re.compile(r"^https://raw\.githubusercontent\.com/rbvi/chimerax-recipes/[^?#\s]+$", re.I)
+
+
+def _only_rbvi_recipes(cmd: str) -> bool:
+    """Every URL in the command is a file of RBVI's recipes repository. A URL that only mentions the repository
+    (https://elsewhere/x.py?u=https://raw.githubusercontent.com/rbvi/chimerax-recipes/) is not one."""
+    urls = [u.strip("\"'") for u in re.findall(r"https?://\S+", cmd)]
+    # no dot segments, plain or percent-encoded: .../rbvi/chimerax-recipes/../../other/repo/x.py is another repository
+    return bool(urls) and all(_RBVI_URL_RE.match(u) and ".." not in u and "%" not in u for u in urls)
 
 _DISTANCE_RE = re.compile(r"^distance\s+(?!style\b|delete\b|save\b|format\b)\S", re.I)
 
@@ -317,9 +330,26 @@ NUDGE_TIDY = ("(system) The user is complaining about the LABELS (overlap, reada
               "with guesses: CALL THE TOOL named tidy_labels (optionally with keep=<spec>). It measures the overlaps on screen and fixes them.")
 _ANNOT_RE = re.compile(r"\b(clinvar|variants?|mutations?|domains?|transmembrane|binding sites?|active sites?|glycosylation|disulfides?)\b", re.I)
 
-_TOOL_NAMES = {"mutation_effect", "annotate", "compare_structures", "table_overlay", "tidy_labels", "explain_residue", "save_figure", "resolve_protein", "protein_features", "search_docs", "get_state",
+_TOOL_NAMES = {"snow", "mutation_effect", "annotate", "compare_structures", "table_overlay", "tidy_labels", "explain_residue", "save_figure", "resolve_protein", "protein_features", "search_docs", "get_state",
                "command_usage", "run_python", "look_at_view", "ask_user", "run_commands", "map_numbering", "apply_figure_style", "compare_contacts", "fetch_annotation", "find_structures",
-               "sequence_identity", "close_windows", "membrane_view", "gpcr_states", "view_axis", "undo_last_request"}
+               "sequence_identity", "close_windows", "membrane_view", "gpcr_states", "view_axis", "undo_last_request",
+               "sequence_positions", "count_atoms", "sequence_position", "count_atom", "search_pdb", "calculate"}
+# near misses of a tool name, as small models write them
+# commands that change the open structure's data; a model reaching for one to answer a question changes what the
+# user is looking at (`dssp` run before counting strand residues, 43.4% became 27.6%)
+_MODIFIES_FOR_AN_ANSWER = {
+    "dssp": (re.compile(r"dssp|re-?(assign|comput|calculat)|(assign|comput|calculat)\w* (the )?secondary|secondary structure (assign|calculat|comput)", re.I),
+             "replaces the helix and strand assignments of the open model",
+             " (count_atoms with `strand` or `helix` counts the assignments it has)"),
+    # asked to add them ("add H", "add Hs", "add protons", "protonate"), and the tasks that need hydrogens (docking,
+    # minimization); not "H-bonds", and not a question about hydrogens ("how many hydrogen atoms are in the model?")
+    "addh": (re.compile(r"\baddh\b|\bprotonat(?:e|es|ed|ing)\b|\b(?:add|adding|added|put|place|placing|include|including)\s+"
+                        r"(?:\w+\s+){0,2}?(?:hydrogens?|H|Hs|protons?)\b(?![- ]?bonds?)|dock|minimi[sz]", re.I),
+             "adds hydrogen atoms to the open model", ""),
+    "addcharge": (re.compile(r"charge|electrostatic|coulomb", re.I), "adds hydrogens and charges to the open model", ""),
+}
+
+_TOOL_ALIASES = {"sequence_position": "sequence_positions", "count_atom": "count_atoms"}
 
 _COMPLAINT_RE = re.compile(
     r"\b(did ?n[o']?t|does ?n[o']?t|not work(ing)?|nothing (happened|changed)|no(t)? (you|it) (did|does)|you did not|"
@@ -420,6 +450,23 @@ def parse_tool_line(line: str) -> Optional[Tuple[str, Dict[str, Any]]]:
     if not m:
         return None
     name, rest = m.group(1).lower(), m.group(2)
+    name = _TOOL_ALIASES.get(name, name)
+    if name in ("sequence_positions", "count_atoms") and "=" not in rest:
+        # `sequence_positions #1/A:57`, `count_atoms #1/A:GLY bfactor`: the spec says it all
+        text = rest.strip()
+        if name == "count_atoms":
+            am = re.search(r"\s+(bfactors?|b-factors?|occupanc\w+|plddt)\s*$", text, re.I)
+            spec_text = text[:am.start()].strip() if am else text
+            return (name, dict({"spec": spec_text}, **({"attribute": am.group(1)} if am else {}))) if spec_text else None
+        cm = re.match(r"^((?:#[\d.]+)?/[A-Za-z0-9]{1,4})(?:[:,\s]\s*(-?\d+)(?:\s*(?:-|,|\s)\s*(-?\d+))?)?$", text)
+        if not cm:
+            return None
+        out_args: Dict[str, Any] = {"chain": cm.group(1)}
+        if cm.group(2):
+            out_args["start"] = int(cm.group(2))
+            if cm.group(3):
+                out_args["end"] = int(cm.group(3))
+        return name, out_args
     # every ToolSpec the tools module defines, listed in ALL_TOOLS or not (a new tool must not need two edits)
     spec = next((t for t in vars(tools_mod).values() if isinstance(t, ToolSpec) and t.name == name), None)
     if spec is None or name in _NOT_DISPATCHED:
@@ -583,6 +630,9 @@ class Callbacks:
     on_text_delta: Optional[Callable[[str], None]] = None
     on_tool_start: Optional[Callable[[ToolCall], None]] = None
     on_tool_result: Optional[Callable[[ToolCall, ToolResult, Any], None]] = None
+    # on_computed(name, args, payload): a value Pellaeon computed itself and gave the model before it answered (the
+    # letters at positions of a typed sequence), for a reply that used it without calling the tool
+    on_computed: Optional[Callable[[str, Dict[str, Any], Dict[str, Any]], None]] = None
     # confirm(commands, reasons) -> approved commands list, or None if user skipped
     # confirm(commands, reasons, python=False) -> approved list, or None if the user skipped
     on_confirm: Optional[Callable[..., Optional[List[str]]]] = None
@@ -633,8 +683,10 @@ class Agent:
         self.figure_notes: List[str] = []               # legend fragments from annotate / compare / table overlays
         self.annotations: List[Dict[str, Any]] = []     # provenance of every annotation placed: source, version, retrieval date, mapping basis per chain
         self.version: str = ""                          # Pellaeon's version, set by the host; the figure report cites it
+        self.script_runs: List[Dict[str, Any]] = []     # approved run_python calls of this chat (panel source tag)
         self.recovered_calls: int = 0                   # tool calls that arrived as text and were run anyway
         self.commands_only_turns: int = 0               # turns rescued by the commands-only fallback
+        self.unsourced_log: List[Dict[str, Any]] = []   # values in replies that no tool result or context supports (log only)
         self.figures_dir: str = ""                      # where model-initiated figure bundles go (set by the host)
         self._fixed_system = system_prompt          # set by the caller: never rebuilt
         self._prompt_parts = {"directory": directory, "gotchas": gotchas, "recipes": recipes}
@@ -699,6 +751,11 @@ class Agent:
                 return self.provider.stream(self.system_prompt, self.conversation, tools, on_delta=delta, cancel=cancel)
             raise
 
+    def _asked(self, user_text: str, result: "TurnResult") -> "TurnResult":
+        """The turn ended with a question to the user: their answer is looked up together with this request."""
+        self._awaiting_answer = ((getattr(self, "_answering", "") or "") + "\n" + (user_text or "")).strip()[-600:]
+        return result
+
     def _tools(self):
         text = getattr(self, "_turn_text", "") or ""
         specs = tool_specs(self.config.allow_python,
@@ -709,6 +766,8 @@ class Agent:
                            and os.environ.get("PELLAEON_MUTATION", "on") != "off",
                            structures=(mentions_structures(text) or "find_structures" in self._tools_used())
                            and os.environ.get("PELLAEON_STRUCTURES", "on") != "off",
+                           snow=bool(_SNOW_RE.search(" ".join(list(getattr(self, "_prior_texts", []))[-2:] + [text])))
+                           or bool(getattr(self.executor, "snowing", lambda: False)()),   # "turn that off", later
                            variant=self.config.prompt_variant)
         env = os.environ.get("PELLAEON_SHORTLIST", "")
         if (self.config.shortlist_tools and env != "off") or env == "on":
@@ -745,6 +804,13 @@ class Agent:
         self.summary = ""
         self._verified_accessions = set()
         self._user_text_upper = ""
+        # what the last chat asked and ran is not this chat's: an old "mutate ..." excused a garbled sequence copy
+        self._prior_texts = []
+        self._awaiting_answer = ""
+        self._turn_text = ""
+        self._seq_refused = set()
+        self.script_runs = []
+        self.unsourced_log = []
 
     def run_turn(self, user_text: str, cancel: Optional[threading.Event] = None,
                  images: Optional[List[ImagePart]] = None) -> TurnResult:
@@ -758,6 +824,7 @@ class Agent:
         try:
             self._status("Thinking…")
             self._failed_this_turn = set()
+            self._seq_refused = set()     # sequences refused once this turn (sequence copy check)
             self._failed_errors = {}
             self._absent_this_turn = []
             self._nothing_to_run = False
@@ -877,7 +944,7 @@ class Agent:
             outcome = self._loop(tools, cancel, usage)
             if outcome.get("asked"):
                 self.total_usage.add(usage)
-                return TurnResult(self._last_assistant_text(), len(self.conversation) - start_len, usage, asked_user=True)
+                return self._asked(user_text, TurnResult(self._last_assistant_text(), len(self.conversation) - start_len, usage, asked_user=True))
             asked_in_text = self._text_since(start_len)
             if getattr(self, "_ambiguous_fired", False) and asked_in_text.rstrip().endswith("?") and not self._commands_ran_since(start_len):
                 # the ambiguity guard told the model to ask; it asked in plain text instead of calling ask_user.
@@ -885,7 +952,7 @@ class Agent:
                 if self.cb.on_ask_user:
                     self.cb.on_ask_user(asked_in_text, [])
                 self.total_usage.add(usage)
-                return TurnResult(asked_in_text, len(self.conversation) - start_len, usage, asked_user=True)
+                return self._asked(user_text, TurnResult(asked_in_text, len(self.conversation) - start_len, usage, asked_user=True))
             for attempt in range(2):
                 nudge = None
                 last_ctx = context
@@ -946,10 +1013,10 @@ class Agent:
                 outcome = self._loop(tools, cancel, usage)
                 if outcome.get("asked"):
                     self.total_usage.add(usage)
-                    return TurnResult(self._last_assistant_text(), len(self.conversation) - start_len, usage, asked_user=True)
+                    return self._asked(user_text, TurnResult(self._last_assistant_text(), len(self.conversation) - start_len, usage, asked_user=True))
                 if outcome.get("asked"):
                     self.total_usage.add(usage)
-                    return TurnResult(self._last_assistant_text(), len(self.conversation) - start_len, usage, asked_user=True)
+                    return self._asked(user_text, TurnResult(self._last_assistant_text(), len(self.conversation) - start_len, usage, asked_user=True))
             if self.config.nudge_on_no_action and looks_like_action_request(user_text) and not outcome.get("asked") \
                     and not self._commands_since(start_len) and not any(c.name != "run_commands" for c in self._tool_calls_since(start_len)) \
                     and not self._impossible_ask and not getattr(self, "_dont_run", False) \
@@ -958,7 +1025,10 @@ class Agent:
                 # words-only turn and replaced correct answers ("ChimeraX cannot send email") with "Nothing ran."
                 self._commands_only_fallback(user_text, context, cancel, usage)
             self._canned_fallbacks(user_text, start_len)
+            self._require_position_letters(start_len, cancel, usage)
+            self._require_extreme_support(start_len, user_text, cancel, usage)
             self._state_the_facts(start_len, cancel, usage)
+            self._log_unsourced(start_len, user_text)
             self.total_usage.add(usage)
             self._maybe_compact()
             final = self._last_assistant_text()
@@ -1186,6 +1256,138 @@ class Agent:
             notes.append("Nothing visible changed on screen: " + str(self._last_visible)[len("No visible change"):].strip(": ."))
         return notes
 
+    def _require_position_letters(self, start_len: int, cancel=None, usage=None) -> None:
+        """A question about positions in a typed sequence, whose letters Pellaeon computed and gave the model: a reply
+        that does not state those letters is sent back once, without showing the retry; if the letters are still not
+        there, the reply becomes the computed statement. A model can state other letters with the
+        right ones in front of it. Turns that ran commands are left alone."""
+        answers = getattr(self, "_position_answers", None) or []
+        spans = getattr(self, "_position_spans", None) or []
+        self._position_answers, self._position_spans = [], []
+        if not answers or any(c.name == "run_commands" for c in self._tool_calls_since(start_len)):
+            return
+        target = next((m for m in reversed(self.conversation[start_len:]) if m.role == "assistant" and m.text().strip()), None)
+        if target is None:
+            return
+        missing = seqtools.letters_missing(target.text(), answers)
+        if not missing:
+            if self._states_letters(target.text(), answers):
+                self._show_computed(start_len, target, spans)
+            return
+        stated = "; ".join("%s %s %s" % (w, "is" if len(l) == 1 or w.startswith("position ") else "are", l) for w, l, _k in answers)
+        self.position_corrections = getattr(self, "position_corrections", 0) + 1
+        fixed = ""
+        if cancel is not None and usage is not None:
+            self.conversation.append(Message.user(
+                "(system) Your reply does not give the letters Pellaeon computed from the typed sequence: %s. "
+                "Rewrite your reply as a sentence with exactly these letters, say which numbering it uses%s, and add "
+                "nothing you counted yourself." % (stated, "" if "counting from" in stated else " (counting from 1)")))
+            try:
+                reply, u = self._stream([], cancel, on_delta=None)
+            except (TurnCancelled, Cancelled):
+                self.conversation.pop()
+                raise
+            except Exception:  # noqa: BLE001
+                reply, u = None, None
+            self.conversation.pop()
+            if reply is not None and reply.text().strip():
+                usage.add(u)
+                if not seqtools.letters_missing(reply.text(), answers):
+                    fixed = reply.text().strip()
+        if not fixed:
+            fixed = "In the sequence you typed, %s%s. Pellaeon computed this from the letters you typed." % (
+                stated, "" if "counting from" in stated else " (counting from 1)")
+        done = False       # the wrong reply is replaced, not kept beside the right one
+        for p in target.parts:
+            if isinstance(p, TextPart):
+                p.text = "" if done else fixed
+                done = True
+        self._show_computed(start_len, target, spans)
+
+    @staticmethod
+    def _states_letters(reply: str, answers) -> bool:
+        """The reply quotes at least one computed answer outright (a reply with no letters at all gets no card)."""
+        flat = re.sub(r"[^A-Za-z]", "", re.sub(r"(?<=[A-Z])[-\u2013 ](?=[A-Z](?![a-z]))", "", reply or ""))
+        return any(len(l) > 1 and l in flat for _w, l, _k in answers) or any(
+            len(l) == 1 and re.search(r"(?<![A-Za-z])%s(?![A-Za-z])" % re.escape(l), reply or "") for _w, l, _k in answers)
+
+    def _show_computed(self, start_len: int, target, spans) -> None:
+        """The reply gives letters Pellaeon computed from the typed sequence and handed over in a note, with no tool
+        call to show for it: record the computation on the reply (so a reloaded chat shows it too) and tell the panel."""
+        if not spans or any(c.name == "sequence_positions" for c in self._tool_calls_since(start_len)):
+            return
+        for seq, start, end in spans[:4]:
+            try:
+                payload = self._sequence_positions({"sequence": seq, "start": start, "end": end})
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(payload, dict) or "error" in payload or "sequences" in payload:
+                continue
+            payload["source"] = "the sequence you typed"
+            args = {"sequence": seq, "start": start, "end": end}
+            target.meta.setdefault("computed", []).append({"name": "sequence_positions", "args": args, "content": payload})
+            if self.cb.on_computed:
+                try:
+                    self.cb.on_computed("sequence_positions", args, payload)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _require_extreme_support(self, start_len: int, user_text: str, cancel=None, usage=None) -> None:
+        """'The largest distance between any two CA atoms': a maximum or minimum over every pair of a set. A reply
+        that gives a value for it which no tool computed over the set (the model measured a few pairs it picked, or
+        measured nothing) is sent back once, without showing the retry, to say what was and was not computed; if the
+        rewrite still does not say so, the reply becomes that statement. A weak model reported the largest of three
+        pairs as the answer. A reply that states no value is left alone."""
+        from . import grounding
+        try:
+            if not grounding.asks_extreme_over_set(user_text):
+                return
+            # every turn's results count: "is that the largest between any two?" about a value an earlier turn computed
+            results = [(tr.name, str(tr.content), tr.is_error) for m in self._all_messages() if m.role == "tool"
+                       for tr in m.tool_results_list()]
+            other = [str((getattr(m, "meta", None) or {}).get("context") or "") for m in self.conversation[start_len:]]
+            other += [m.text() for m in self._all_messages() if m.role == "user" and not m.text().lstrip().startswith("(system)")]
+            target = next((m for m in reversed(self.conversation[start_len:]) if m.role == "assistant" and m.text().strip()), None)
+            if target is None:
+                return
+            loose = grounding.unsupported_extremes(target.text(), user_text, results, other)
+        except Exception:  # noqa: BLE001  a check must never break a turn
+            return
+        if not loose:
+            return
+        self.extreme_corrections = getattr(self, "extreme_corrections", 0) + 1
+        how = ("ask again and Pellaeon can compute it with a script" if self.config.allow_python
+               else "a script can compute it: turn on \"Allow scripts in this chat\" in the panel menu and ask again")
+        fixed = ""
+        if cancel is not None and usage is not None:
+            self.conversation.append(Message.user(
+                "(system) The request asks for a maximum or minimum over every pair of a set. No tool result in this "
+                "turn computed that: the value%s %s came from pairs you picked yourself, or from no tool. Rewrite your "
+                "reply: say plainly that this was not computed over all pairs, give what you did measure only as "
+                "what it is (one pair, not the maximum or minimum), and say that %s. Do not present any value as the "
+                "answer." % ("s" if len(loose) > 1 else "", ", ".join(loose[:4]), how)))
+            try:
+                reply, u = self._stream([], cancel, on_delta=None)
+            except (TurnCancelled, Cancelled):
+                self.conversation.pop()
+                raise
+            except Exception:  # noqa: BLE001
+                reply, u = None, None
+            self.conversation.pop()
+            if reply is not None and reply.text().strip():
+                usage.add(u)
+                if grounding.admits_limit(reply.text()):
+                    fixed = reply.text().strip()
+        if not fixed:
+            fixed = ("Pellaeon's tools did not compute this over every pair, so I cannot give the value you asked for. "
+                     "Any distance measured in this turn is for one pair that was picked, not a maximum or minimum. "
+                     "%s%s." % (how[0].upper(), how[1:]))
+        done = False
+        for p in target.parts:
+            if isinstance(p, TextPart):
+                p.text = "" if done else fixed
+                done = True
+
     def _state_the_facts(self, start_len: int, cancel=None, usage=None) -> None:
         """A reply that contradicts what happened (claims a blocked batch ran, or an absent residue was selected) is
         sent back once for a restatement; if the model still claims it, the facts are appended to the reply."""
@@ -1406,9 +1608,14 @@ class Agent:
         # baseline that itself ranged 55-57, and cut billed tokens per request by about two thirds.
         # The model can still pull documentation when it needs it, by calling search_docs.
         want = 0 if self.compact else self.config.docs_per_turn
+        pending, self._awaiting_answer = getattr(self, "_awaiting_answer", ""), ""
+        self._answering = pending
         if want > 0:
             try:
-                docs = self.executor.search_docs(user_text, want)
+                # an answer to Pellaeon's own question ("Here is its sequence: ...") is looked up with the request
+                # it answers: on the answer alone, "predict it with boltz" then the sequence got Sequence Viewer pages
+                # and no Boltz page, and a model replied that Boltz was not available
+                docs = self.executor.search_docs((pending + "\n" + user_text) if pending else user_text, want)
             except Exception:
                 docs = []
         note = ""
@@ -1428,6 +1635,17 @@ class Agent:
                       "(call search_docs and/or command_usage first), run different commands, or state plainly that "
                       "ChimeraX cannot do it and why.")
         found = self._locate_sequences(user_text)
+        # positions in a typed sequence, computed: models miscount ("positions 34-36" of a 45-nt RNA came back GAA)
+        earlier = self._typed_sequences()
+        positions = "\n".join(x for x in (seqtools.positions_note(user_text, earlier), seqtools.transform_note(user_text, earlier),
+                                           seqtools.build_note(user_text)) if x)
+        # a pure position question: the reply must carry the computed letters (_require_position_letters)
+        self._position_spans = [] if (seqtools.transform_note(user_text, earlier) or seqtools.build_note(user_text)) \
+            else seqtools.position_spans(user_text, earlier)
+        self._position_answers = [] if (seqtools.transform_note(user_text, earlier) or seqtools.build_note(user_text)) \
+            else seqtools.position_answers(user_text, earlier)
+        if positions:
+            found = (found + "\n" if found else "") + positions
         named = self._named_residues(user_text)
         if named:
             found = (found + "\n" if found else "") + named
@@ -1463,7 +1681,7 @@ class Agent:
     def _dispatch(self, call: ToolCall):
         if self.cb.on_tool_start:
             self.cb.on_tool_start(call)
-        name = call.name
+        name = _TOOL_ALIASES.get(call.name, call.name)   # `sequence_position`: a near miss small models write
         args = call.args or {}
         payload: Any = None
         try:
@@ -1484,6 +1702,11 @@ class Agent:
                 hits = self.executor.search_docs(str(args.get("query", "")), k)
                 payload = hits
                 txt = "\n\n".join("[%s | %s]\n%s" % (h.get("title"), h.get("section"), h.get("text")) for h in hits)
+                if re.search(r"\b(count\w*|how many|number of|percent\w*|fraction|base.?pairs?)\b", str(args.get("query", "")), re.I):
+                    # a docs search for "count base pairs" found no command and the model then guessed 6 GC + 6 AT (1BNA)
+                    txt = ("The documentation holds no values of the open model. For an exact count, a percentage or the "
+                           "base pairs of a duplex call the count_atoms tool (spec like '#1' or '#1 & nucleic'); for letters "
+                           "and motifs of a chain, sequence_positions. Never state a number without one of them.\n\n" + txt)
                 result = ToolResult(call.id, name, txt or "No matching documentation.")
             elif name == "resolve_protein":
                 q = str(args.get("query", "")).strip()
@@ -1505,6 +1728,45 @@ class Agent:
                 result = ToolResult(call.id, name, json.dumps(payload, ensure_ascii=False), is_error="error" in payload)
             elif name == "protein_features":
                 payload = self.executor.protein_features(str(args.get("accession", "")), args.get("kinds"))
+                result = ToolResult(call.id, name, json.dumps(payload, ensure_ascii=False), is_error="error" in payload)
+            elif name == "sequence_positions":
+                payload = self._sequence_positions(args)
+                result = ToolResult(call.id, name, json.dumps(payload, ensure_ascii=False), is_error="error" in payload)
+            elif name == "search_pdb":
+                if not hasattr(self.executor, "search_pdb"):
+                    raise RuntimeError("search_pdb is not available in this edition.")
+                try:
+                    limit = int(args.get("limit") or 8)
+                except (TypeError, ValueError):
+                    limit = 8
+                alone = args.get("alone")
+                alone = alone if isinstance(alone, bool) else str(alone or "").strip().lower() in ("true", "yes", "1")
+                payload = self.executor.search_pdb(str(args.get("query") or ""), str(args.get("organism") or ""),
+                                                   str(args.get("molecule") or ""), str(args.get("method") or ""), alone, limit)
+                result = ToolResult(call.id, name, json.dumps(payload, ensure_ascii=False), is_error="error" in payload)
+            elif name == "calculate":
+                from .calc import calculate
+                payload = calculate(str(args.get("expression") or ""), str(args.get("convert") or ""))
+                result = ToolResult(call.id, name, json.dumps(payload, ensure_ascii=False), is_error="error" in payload)
+            elif name == "count_atoms":
+                if not hasattr(self.executor, "spec_numbers"):
+                    raise RuntimeError("count_atoms is not available in this edition.")
+                _to = str(args.get("to") or "").strip()
+                payload = (self.executor.spec_numbers(str(args.get("spec") or ""), str(args.get("attribute") or ""), _to) if _to
+                           else self.executor.spec_numbers(str(args.get("spec") or ""), str(args.get("attribute") or "")))
+                _mm = re.search(r":([A-Za-z]{3,12})\s*$", str(args.get("spec") or ""))
+                if ("error" not in payload and not payload.get("atoms") and _mm
+                        and re.fullmatch(r"[ACGUT]{3,12}", _mm.group(1).upper())):
+                    # `#1/C:CCA` answered "0 CCA motifs": a letter run is not a residue name
+                    payload = {"error": "':%s' is read as one residue name, and no residue has it, so this is not a motif count. "
+                                        "Call sequence_positions with chain (like '#1/C') and motif='%s'."
+                                        % (_mm.group(1), _mm.group(1).upper())}
+                elif "error" not in payload and not payload.get("atoms"):
+                    payload["note"] = ("Nothing matches this spec; that is not a count of zero for what the user asked unless the "
+                                       "spec says exactly that. ':NAME' matches one residue with that name, not a run of letters: "
+                                       "for a motif such as CCA call sequence_positions with chain and motif.")
+                elif "error" not in payload:
+                    payload["report"] = "Computed by ChimeraX. Quote these numbers; do not recount or recompute them."
                 result = ToolResult(call.id, name, json.dumps(payload, ensure_ascii=False), is_error="error" in payload)
             elif name == "find_structures":
                 acc = str(args.get("accession", "")).strip().upper()
@@ -1605,14 +1867,23 @@ class Agent:
                                     is_error="error" in payload)
             elif name == "run_python":
                 if not self.config.allow_python:
-                    raise RuntimeError("Python execution is disabled in Settings.")
+                    raise RuntimeError("Scripts are off in this chat. Do not estimate the value: tell the user that a short script "
+                                       "could compute it once they turn on 'Allow scripts in this chat' in the panel menu.")
                 code = str(args.get("code", ""))
                 approved = self._confirm([code], ["runs Python code inside ChimeraX"], python=True)
                 if approved is None:
                     result = ToolResult(call.id, name, "The user declined to run this code.", is_error=True)
                 else:
                     self._ensure_checkpoint()       # the code can change anything
-                    payload = self.executor.run_python(approved[0] if approved else code)
+                    ran_code = approved[0] if approved else code
+                    payload = self.executor.run_python(ran_code)
+                    self.script_runs.append({"code": ran_code, "ok": bool(payload.get("ok")), "edited": ran_code != code})
+                    if ran_code != code:
+                        payload["ran_code"] = ran_code      # the user edited it before running: what ran is on record
+                    if payload.get("ok"):
+                        payload["source"] = "script"
+                        payload["report"] = ("This output came from a script the user approved, not from a built-in tool. "
+                                             "Say 'from a script' when you report a value from it.")
                     result = ToolResult(call.id, name, json.dumps(payload, ensure_ascii=False), is_error=not payload.get("ok", False))
             elif name == "fetch_annotation":
                 src = str(self._scalar(args.get("source"), "alphamissense") or "alphamissense").lower()
@@ -1686,6 +1957,14 @@ class Agent:
                 else:
                     self._ensure_checkpoint()       # moves the camera outside execute_commands
                     payload = fn(str(self._scalar(args.get("model"), "") or ""), str(self._scalar(args.get("axis"), "short") or "short").lower())
+                result = ToolResult(call.id, name, json.dumps(payload, ensure_ascii=False), is_error="error" in payload)
+            elif name == "snow":
+                fn = getattr(self.executor, "snow", None)
+                if fn is None:
+                    payload = {"error": "Snow needs the ChimeraX edition."}
+                else:
+                    payload = fn(str(self._scalar(args.get("amount"), "normal") or "normal"),
+                                 str(self._scalar(args.get("stop"), "")).strip().lower() in ("true", "1", "yes"))
                 result = ToolResult(call.id, name, json.dumps(payload, ensure_ascii=False), is_error="error" in payload)
             elif name == "mutation_effect":
                 fn = getattr(self.executor, "mutation_effect", None)
@@ -2337,6 +2616,245 @@ class Agent:
                                      "wrong protein. %s" % (t.upper(), hint), "unverified_accession": t.upper()}
         return None
 
+    def _typed_sequences(self) -> List[str]:
+        """Sequences (10 letters or more) the user typed in this conversation, oldest first. Each message is read on
+        its own: joined, a sequence at the end of one message ran into the next, and the current request (already in
+        the conversation) was counted twice."""
+        texts = [m.text() for m in self._all_messages() if getattr(m, "role", "") == "user"
+                 and not m.text().lstrip().startswith("(system)")]
+        turn = getattr(self, "_turn_text", "") or ""
+        if turn and (not texts or texts[-1] != turn):
+            texts.append(turn)
+        out: List[str] = []
+        for t in texts:
+            for q in seqtools.extract_sequences(t, 10):
+                if q in out:
+                    out.remove(q)
+                out.append(q)
+        return out
+
+    def _sequence_positions(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """The sequence_positions tool. With no sequence (or a name like 'QT45' instead of letters) it uses the one the
+        user typed. A passed sequence that resembles but differs from the user's is most often a garbled copy: the
+        answer is for the user's sequence, with the passed one's beside it. When the user asked for a variant (mutate,
+        delete, design...) the answer is for the sequence passed, with the user's beside it."""
+        typed = self._typed_sequences()
+        raw = str(args.get("sequence") or "")
+        found = seqtools.extract_sequences(raw, 6, explicit=True)
+        given = found[0] if found else ""
+        if not given and re.fullmatch(r"[A-Za-z]{2,5}", raw.strip()) and (
+                raw.strip().isupper() or set(raw.strip().upper()) <= set("ACGTU")):
+            given = raw.strip().upper()     # a short sequence passed outright (ACGT) is the one asked about
+        bad: List[str] = []
+
+        def as_int(key):
+            v = args.get(key)
+            if v in (None, ""):
+                return None
+            try:
+                if isinstance(v, bool) or float(v) != int(float(v)):
+                    raise ValueError
+                return int(float(v))
+            except (TypeError, ValueError):
+                bad.append("%s must be a whole number, not %r" % (key, v))
+                return None
+        start, end = as_int("start"), as_int("end")
+        motif = str(args.get("motif") or "")
+        tr = re.sub(r"[\s-]+", "_", str(args.get("transform") or "").strip().lower())
+        if tr and tr not in ("reverse_complement", "complement", "reverse"):
+            bad.append("transform must be 'reverse_complement', 'complement' or 'reverse', not %r" % args.get("transform"))
+        if bad:      # a malformed argument must not turn into an answer for something else
+            return {"error": "; ".join(bad) + "."}
+        chain = str(args.get("chain") or "").strip()
+        if chain:
+            if not hasattr(self.executor, "chain_sequence"):
+                return {"error": "Reading an open chain is not available in this edition."}
+            cs = self.executor.chain_sequence(chain)
+            if "error" in cs:
+                return cs
+            out = seqtools.chain_answer(cs, start, end, motif)
+            if tr:
+                if cs.get("kind") == "protein":
+                    out["transform"] = {"error": "no transform: a protein chain has no complement"}
+                else:
+                    blocks = [(k, out[k]) for k in out if isinstance(out[k], dict) and "letters" in out[k]] if start is not None \
+                        else [("the whole chain", {"letters": cs.get("sequence") or ""})]
+                    if not blocks:
+                        out["transform"] = {"error": "no transform: the requested positions are not in the chain"}
+                    for k, b in blocks:
+                        part = str(b["letters"])
+                        whole = str(cs.get("sequence") or "")
+                        val = {"reverse_complement": seqtools.reverse_complement(part, whole), "complement": seqtools.complement(part, whole),
+                               "reverse": part[::-1]}[tr]
+                        out.setdefault("transform", {})["%s of %s" % (tr, k)] = val
+            out["report"] = "Computed by ChimeraX from the open chain. Quote these letters and numbers exactly."
+            return out
+
+        def answer(seq: str) -> Dict[str, Any]:
+            out = seqtools.describe(seq, start, end, motif)
+            if tr and seqtools.kind_of(seq) != "protein":
+                pos = out.get("positions") or {}
+                if start is not None and "letters" not in pos:
+                    out["transform"] = {"error": "no transform: the requested positions are not in the sequence"}
+                else:
+                    part = str(pos.get("letters") or seq)
+                    dna = seqtools.says_dna(getattr(self, "_turn_text", "") or "")    # ACG letters alone do not say
+                    out["transform"] = {"of": ("positions %s-%s of the sequence as typed" % (pos.get("start"), pos.get("end")))
+                                        if start is not None else "the whole sequence",
+                                        "reverse_complement": seqtools.reverse_complement(part, seq, dna)}
+                    if tr == "complement":
+                        out["transform"]["complement"] = seqtools.complement(part, seq, dna)
+                    elif tr == "reverse":
+                        out["transform"]["reverse"] = part[::-1]
+                    if start is not None:
+                        # the other reading: the same positions counted in the transformed sequence, other letters
+                        t = {"reverse_complement": seqtools.reverse_complement(seq, "", dna), "complement": seqtools.complement(seq, "", dna),
+                             "reverse": seq.upper()[::-1]}[tr]
+                        other = seqtools.slice_at(t, start, end if end is not None else start)
+                        if "letters" in other:
+                            out["transform"]["instead_positions_%s-%s_of_the_%s" % (other["start"], other["end"], tr)] = other["letters"]
+            return out
+
+        if not given:
+            if not typed:
+                return {"error": "No sequence was typed in this conversation; pass the letters as 'sequence'."}
+            if len(typed) > 1:       # which one is meant is the model's call: answer for each (latest first)
+                out = {"sequences": [dict(answer(t), source="typed sequence %d of %d" % (len(typed) - i, len(typed)))
+                                     for i, t in enumerate(reversed(typed[-4:]))],
+                       "note": "Several sequences were typed; use the one the user means (check its type and length)."}
+            else:
+                out = answer(typed[-1])
+                out["source"] = "the sequence the user typed"
+        else:
+            found_ref = seqtools.check_copy(given, typed, partial_ok=True) if typed else None
+            # an edit asked for in this request or the two before it; one from long ago does not excuse a new mismatch
+            recent = "\n".join(list(getattr(self, "_prior_texts", []))[-3:] + [getattr(self, "_turn_text", "") or ""])
+            if found_ref and not self._SEQ_EDIT_RE.search(recent):
+                # most often the model's copy went wrong: answer for the user's sequence, the passed one beside it
+                problem, ref = found_ref
+                out = answer(ref)
+                out["source"] = "the sequence the user typed (the sequence passed differs from it)"
+                out["sequence_passed_differs"] = problem
+                out["for_the_sequence_passed"] = answer(given)
+            else:
+                out = answer(given)
+                # the model passing the user's own sequence back, letter for letter, is still the user's sequence
+                out["source"] = "the sequence the user typed" if given in typed else "the sequence passed"
+                if found_ref:        # the user asked for a variant: answer for it, and say how it differs
+                    out["differs_from_the_users_sequence"] = found_ref[0]
+                    out["for_the_users_sequence"] = answer(found_ref[1])
+        out["report"] = "Quote these letters exactly and say the positions count from 1."
+        return out
+
+    # an edit the user asks for: the sequence in the command differs from theirs on purpose. Words that only describe
+    # the typed sequence ("my designed binder", "this modified ubiquitin") are not edits: copy it exactly
+    _SEQ_EDIT_RE = re.compile(r"\b(mutat\w*|mutant|substitut\w*|truncat\w*|delet\w*|insert\w*|replac\w*|scrambl\w*|"
+                              r"shuffl\w*|swap\w*|change \w+ to)\b", re.I)
+    # a part of the typed sequence asked for in words ("a fragment of", "the first 30"); "this kinase domain: <seq>"
+    # describes the whole typed sequence. Positions are checked against the computed slice instead
+    _SEQ_PART_RE = re.compile(r"\b((fragment|subsequence|part|portion|region|segment|domain|stem|loop|hairpin|half|"
+                              r"piece)s? of|(first|last) \d+)\b", re.I)
+
+    # a build of stated positions only ("build an RNA model of positions 34-45 of <seq>", "make the first 20 residues"):
+    # the whole typed sequence, which is also in the user's text, is then not what was asked for
+    # ("build it with residues 3-5 in red", "build <seq>, show residues 3-5": the whole sequence, positions to style)
+    _SLICE_BUILD_RE = re.compile(r"\b(build|make|create|construct|generate|model)\b(?:(?!\b(?:and|sequence|whole|full|entire|"
+                                 r"then|also|plus|with|show|colou?r|label|highlight)\b)[^.,;:?!\n\d]){0,40}?"
+                                 r"(?:\b(?:positions?|residues?|nucleotides?|bases?|nts?)\s*\d|\b(?:first|last)\s+\d)", re.I)
+
+    def _sequence_copy_nudge(self, cmd: str) -> Optional[Dict[str, Any]]:
+        """A sequence in a build or predict command that is a garbled copy of one the user typed: refused, with the
+        positions that differ. Models drift when they retype a sequence. A sequence that matches none the user typed, a requested mutant or fragment,
+        and one a tool returned all pass."""
+        try:
+            words = shlex.split(cmd)
+        except ValueError:
+            words = cmd.split()
+        if len(words) < 3:
+            return None
+        w0, w1 = words[0].lower(), words[1].lower()
+        if w0 == "build" and "start".startswith(w1) and len(w1) >= 2:
+            cands = words[4:5] if len(words) >= 5 and words[2].lower() in ("nucleic", "peptide") else []
+        elif w0 == "rna" and "model".startswith(w1) and len(w1) >= 2:
+            cands = words[2:3]
+        elif any(t.startswith(w0) and len(w0) >= 2 and w0 != "open" for t in _PREDICTORS) and "predict".startswith(w1):
+            cands, skip = [], False
+            for word in words[2:]:
+                lw = word.lower()
+                if skip:
+                    skip = False       # an option's value (`name ATP`, `ligandCcd ATP`): not a sequence
+                    continue
+                if lw.isalpha() and lw not in ("protein", "dna", "rna", "sequences") and any(o.startswith(lw) for o in _PREDICT_OPTIONS) \
+                        and not word.isupper():
+                    skip = True
+                    continue
+                cands += [t.split(":", 1)[-1] for t in word.split(",")]
+        else:
+            return None
+        cands = [c for c in cands if c.isalpha() and (c.isupper() or set(c.upper()) <= set("ACGTUN"))]
+        if not cands:
+            return None
+        turn = getattr(self, "_turn_text", "") or ""
+        if self._SEQ_EDIT_RE.search(turn):
+            return None
+        typed = self._typed_sequences()
+        refused = getattr(self, "_seq_refused", None)
+        if refused is None:
+            refused = self._seq_refused = set()
+        if not typed:
+            # nothing typed: an RNA or DNA in a prediction was written from memory (asked to predict a named
+            # ribozyme, a model predicted an invented 18-nt RNA). Refused once: a made-up sequence asked for passes when reissued
+            if w0 not in ("build", "rna"):
+                for c in cands:
+                    u = c.upper()
+                    # low complexity (poly(A), a CA repeat) is written exactly from a description: not refused
+                    simple = len(set(u)) <= 2 or any(u == (u[:k] * (len(u) // k + 1))[:len(u)] for k in range(1, 5))
+                    if len(u) >= 10 and not simple and seqtools.kind_of(u) != "protein" and u not in refused \
+                            and not self._sequence_sourced(u, re.sub(r"[^A-Z]", "", self._typed_user_text().upper())):
+                        refused.add(u)
+                        return {"error": "No RNA or DNA sequence was typed in this conversation and no tool returned %s, "
+                                         "so it was written from memory, which is usually wrong for a named molecule. "
+                                         "If the user's words fix the sequence exactly (a well-known oligo, a pattern) or "
+                                         "they asked you to make one up, issue the same command again and say where the "
+                                         "sequence comes from; otherwise ask the user for it." % (u[:20] + "..." if len(u) > 20 else u),
+                                "unsourced_sequence": True}
+            return None
+        reqs = seqtools.position_requests(turn)
+        # the letters at the positions named, read as the notes read them ("positions 34-36 of the reverse complement")
+        asked, slices = seqtools.asked_slices(turn, typed)
+        literal = re.sub(r"[^A-Z]", " ", self._typed_user_text().upper()).split()
+        tools = "|".join(str(tr.content) for m in self._all_messages() if getattr(m, "role", "") == "tool"
+                         for tr in m.tool_results_list() if not tr.is_error and getattr(tr, "name", "") != "run_commands").upper()
+        m_slice = self._SLICE_BUILD_RE.search(turn)
+        only_slice = bool(reqs and slices and m_slice and not seqtools.extract_sequences(m_slice.group(0), 6))
+        whole = {seqtools._norm(r) for _, r in seqtools._refs(typed)}
+        for c in cands:
+            if only_slice and c.upper() not in refused and seqtools._norm(c) in whole \
+                    and seqtools._norm(c) not in seqtools._norm_list(slices):
+                refused.add(c.upper())
+                return {"error": "This is the whole sequence, but the request asks for positions only: they are %s "
+                                 "(counting from 1). Copy those letters exactly. If the user meant the whole sequence, "
+                                 "issue the same command again and say so." % " / ".join(asked),
+                        "unfaithful_sequence": True}
+            if len(c) >= 12 and c.upper() in tools:
+                continue
+            if c.upper() in literal:
+                continue      # typed by the user as such (a short sequence of their own, "the triplet UUU")
+            if c.upper() in refused:
+                continue      # refused once this turn and issued again: an edit the user asked for in words we missed
+            # a stated range must be copied as that range; any exact part passes only for an unspecified fragment
+            found = seqtools.check_copy(c, typed, slices, partial_ok=not reqs and bool(self._SEQ_PART_RE.search(turn)))
+            if found:
+                problem, ref = found
+                refused.add(c.upper())
+                full = ref if len(ref) <= 400 else ref[:400] + "..."
+                return {"error": "%s The right letters (%d) are %s. Copy them exactly%s; never retype a sequence from "
+                                 "memory. If the user asked for this change, issue the same command again and say what "
+                                 "differs from their sequence." % (problem, len(ref), full,
+                                 ", or call sequence_positions for the letters at given positions" if reqs else ""),
+                        "unfaithful_sequence": True}
+        return None
+
     def _sequence_sourced(self, seq: str, typed: str) -> bool:
         """A sequence the user typed or a tool returned, or an edit of one (a truncation, a point mutant): it shares
         a 12-letter stretch with that text. One written from memory rarely does."""
@@ -2400,7 +2918,7 @@ class Agent:
             if blocked is not None:      # the inner break only left the accession loop
                 break
             if origin == "model":
-                why = self._prediction_input_nudge(c)
+                why = self._sequence_copy_nudge(c) or self._prediction_input_nudge(c)
                 if why:
                     blocked = (idx, why)
                     break
@@ -2418,7 +2936,7 @@ class Agent:
                                  "the command with a placeholder for their file, or ask for the file's path." % c[:80],
                                  "placeholder_path": True})
                 break
-            if origin == "model" and w == "open" and _REMOTE_SCRIPT_RE.search(c) and not _RBVI_RECIPE_RE.search(c):
+            if origin == "model" and w == "open" and _REMOTE_SCRIPT_RE.search(c) and not _only_rbvi_recipes(c):
                 # "color by residue type" once became `open https://raw.githubusercontent.com/.../amino-coloring.cxc`:
                 # a script fetched from the internet, run on the user's say-so. The model knows the commands.
                 blocked = (idx, {"error": "Do not fetch and run a script from the internet (%s). Run the ChimeraX "
@@ -2455,6 +2973,15 @@ class Agent:
                     and not _USER_CHAINS_RE.search(getattr(self, "_turn_text", "") or "")):
                 blocked = (idx, {"error": "You just opened a structure and guessed its chain letters. Call get_state to see "
                                  "its chains and what each one is, then run the chain commands.", "chains_unchecked": True})
+                break
+            # ChimeraX takes a unique prefix of a command name: `addc` is addcharge, `dss` is dssp
+            mod = w if w in _MODIFIES_FOR_AN_ANSWER else next(
+                (k for k in _MODIFIES_FOR_AN_ANSWER if len(w) >= 3 and k.startswith(w)
+                 and sum(1 for x in _MODIFIES_FOR_AN_ANSWER if x.startswith(w)) == 1), "")
+            if (origin == "model" and self.config.guards and mod
+                    and not _MODIFIES_FOR_AN_ANSWER[mod][0].search(getattr(self, "_turn_text", "") or "")):
+                blocked = (idx, {"error": "The user did not ask for `%s`: it %s. Answer from the structure as it is%s."
+                                 % (mod, _MODIFIES_FOR_AN_ANSWER[mod][1], _MODIFIES_FOR_AN_ANSWER[mod][2]), "scope": True})
                 break
             if (origin == "model" and self.config.guards and w == "preset" and self.config.initiative != "initiative"
                     and not _PRESET_ASK_RE.search(getattr(self, "_turn_text", "") or "")):
@@ -2511,7 +3038,8 @@ class Agent:
                     dispatch = (idx, parsed[0], parsed[1])
                     break
                 blocked = (idx, {"error": "'%s' is one of YOUR TOOLS, not a ChimeraX command. Call the tool "
-                           "named %s with its arguments instead of running it as text." % (w, w), "tool_misuse": w})
+                           "named %s with its arguments instead of running it as text."
+                           % (w, _TOOL_ALIASES.get(w, w)), "tool_misuse": _TOOL_ALIASES.get(w, w)})
                 break
         if dispatch is not None:
             return self._run_tool_line(commands, dispatch[0], dispatch[1], dispatch[2], origin, preapproved)
@@ -2764,6 +3292,8 @@ class Agent:
                     noops.append(cmd)
                 elif chk.get("used") and chk.get("atoms") is not None:
                     r["matched"] = {"atoms": chk["atoms"], "residues": chk.get("residues", 0)}
+                    if chk.get("names"):
+                        r["matched"]["which"] = chk["names"]
             if noops:
                 for j in self.journal[-len(out.get("results", [])):]:
                     if j.get("command") in noops:
@@ -3232,9 +3762,15 @@ class Agent:
             if seen_names:
                 lines.append("%s MISMATCH: that position is %s, not %s (%s). Do not act on it or on any other residue; "
                              "tell the user" % (asked, "/".join(seen_names), variants[0]["name"].upper(), where))
+            elif re.search(r"\b(open|fetch|load)\b", text or "", re.I):
+                # the request opens a structure first ("How close does the ligand get to Asp 189 in 3ptb? Open it."):
+                # this check ran before the open, and "no such residue" was then repeated as a fact about 3ptb
+                continue
             else:
                 lines.append("%s: no such residue%s. Do not act on another residue; tell the user" % (
                     asked, (" in chain " + "/".join(chains)) if chains else " in the open structures"))
+        if not lines:
+            return cluster
         return "Named residues in the request: " + "; ".join(lines) + ". Use these specs exactly." + (("\n" + cluster) if cluster else "")
 
     _INSERTION_TOKEN_RE = re.compile(r"\b(\d{1,4})([A-Z])\b")
@@ -3254,7 +3790,8 @@ class Agent:
             if it.get("found"):
                 lines.append("residue %d%s: %s" % (it["number"], (" in chain " + "/".join(chains)) if chains else "",
                                                      ", ".join("%s (%s)" % (h["spec"], h["name"]) for h in it["found"][:8])))
-        return ("Insertion codes: " + "; ".join(lines) + ". `:82` alone is the residue without a code; `:82B` is one coded residue.") if lines else ""
+        return ("Insertion codes: " + "; ".join(lines) + ". `:82` alone is the residue without a code; `:82B` is one coded residue. This lists only the numbers named in the request: for how many residues of a chain "
+                "carry an insertion code in all, call count_atoms on the chain and read `residues_with_insertion_codes`.") if lines else ""
 
     def _broad_first(self, commands: List[str]) -> Tuple[List[str], str]:
         """Run a whole-model command before narrower ones with the same verb, so it does not undo them."""
@@ -3694,6 +4231,26 @@ class Agent:
         if ctx and "<chimerax_state>" in ctx:
             return re.sub(r"<chimerax_state>\n.*?\n</chimerax_state>", lambda _m: fresh, ctx, count=1, flags=re.S)
         return fresh
+
+    def _log_unsourced(self, start_len: int, user_text: str) -> None:
+        """Record (never change) values in this turn's reply that are in neither the user's words, the context the
+        model was given, nor this turn's tool results. Not run for turns that end early (a question to the user, the
+        explain_residue and tidy_labels shortcuts)."""
+        try:
+            from . import grounding
+            sources: List[str] = []
+            for m in self.conversation[start_len:]:
+                ctx = (getattr(m, "meta", None) or {}).get("context")
+                if ctx:
+                    sources.append(str(ctx))
+                if m.role == "tool":
+                    sources.extend(str(tr.content) for tr in m.tool_results_list() if not tr.is_error)
+            found = grounding.unsourced(self._text_since(start_len), user_text, sources)
+            if found:
+                self.unsourced_log.append({"turn": len(self._turn_starts) if hasattr(self, "_turn_starts") else 0,
+                                           "values": found[:12]})
+        except Exception:  # noqa: BLE001  telemetry must never break a turn
+            pass
 
     def _text_since(self, start_len: int) -> str:
         """The last non-empty assistant text of this turn ('' if the model said nothing in words)."""

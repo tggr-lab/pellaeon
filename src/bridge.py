@@ -122,19 +122,58 @@ def registry_usage_entries(session, max_entries: int = 1200) -> Dict[str, str]:
     usage text leaves out. ChimeraX 1.12 registers about 600 names; the old cap of 400 dropped
     everything from `select down` to `zoom` (sequence, surface, volume, view ...)."""
     out: Dict[str, str] = {}
+    # Listing the commands and asking for their usage makes ChimeraX register every bundle's deferred commands. Two
+    # registrations of one name log "FYI: command is replacing existing command: "measure contactArea"" (1.12 and
+    # 1.14.dev) when Pellaeon starts. The scan only reads; what it makes ChimeraX log is caught,
+    # and everything but those lines is logged again afterwards (another bundle's warning must not disappear).
     try:
-        from chimerax.core.commands import cli
-        names = cli.registered_commands(multiword=True)
+        quiet = _HeldLog(session.logger)
+        session.logger.add_log(quiet)
     except Exception:
-        return out
-    for name in names[:max_entries]:
+        quiet = None
+    try:
         try:
-            text = re.sub(r"<[^>]+>", "", cli.usage(session, name, show_hidden=False))
-            defaults = _usage_defaults(name)
-            out[name] = text + ("\nDefaults: " + defaults if defaults else "")
+            from chimerax.core.commands import cli
+            names = cli.registered_commands(multiword=True)
         except Exception:
-            continue
+            return out
+        for name in names[:max_entries]:
+            try:
+                text = re.sub(r"<[^>]+>", "", cli.usage(session, name, show_hidden=False))
+                defaults = _usage_defaults(name)
+                out[name] = text + ("\nDefaults: " + defaults if defaults else "")
+            except Exception:
+                continue
+    finally:
+        if quiet is not None:
+            session.logger.remove_log(quiet)
+            quiet.replay(session.logger)
     return out
+
+
+class _HeldLog(StringPlainTextLog):
+    """Holds what is logged while it is attached, with its level, to log it again after remove_log; the
+    "replacing existing command" notices of a registry scan are dropped."""
+
+    def log(self, level, msg):
+        self._msgs.append((level, msg))
+        return True
+
+    def replay(self, logger):
+        for level, msg in self._msgs:
+            if "replacing existing command" in msg:
+                continue
+            try:
+                text = msg[:-1] if msg.endswith("\n") else msg
+                if level >= self.LEVEL_ERROR:
+                    logger.error(text)
+                elif level >= self.LEVEL_WARNING:
+                    logger.warning(text)
+                else:
+                    logger.info(text)
+            except Exception:  # noqa: BLE001
+                pass
+        self._msgs = []
 
 
 def _usage_defaults(name: str) -> str:
@@ -647,6 +686,14 @@ class ChimeraXExecutor:
             summary = residue_ranges_summary("\n".join(entry["info"]))
             if summary:
                 entry["summary"] = summary
+        if reading:   # a listing is counted here: models asked "how many atoms" miscounted the lines themselves
+            whole = "\n".join(entry["info"])
+            listed = {k: len(re.findall(r"(?m)^%s id " % k, whole)) for k in ("atom", "residue", "chain", "model")}
+            listed = {k + "s": n for k, n in listed.items() if n > 1}
+            if listed:
+                entry["listed"] = listed
+            if any(len(m) > 3000 for m in entry["info"]):
+                entry["truncated"] = "the listing is cut short here; the counts in 'listed' are for the whole of it"
         entry["info"] = [m[:3000 if reading else 500] for m in entry["info"]]
         try:   # e.g. `define centroid` makes #1.2 and says nothing about its number
             made = [m for m in self.session.models.list() if id(m) not in models_before]
@@ -711,6 +758,13 @@ class ChimeraXExecutor:
             self._beacons = BeaconsClient(os.path.join(pellaeon_dir("cache"), "beacons"))
         return self._beacons.structures(accession, method=method, ligand=ligand, limit=limit)
 
+    def search_pdb(self, query: str, organism: str = "", molecule: str = "", method: str = "", alone: bool = False,
+                   limit: int = 8) -> Dict[str, Any]:
+        if not hasattr(self, "_pdbsearch"):
+            from .core.pdbsearch import PdbSearchClient
+            self._pdbsearch = PdbSearchClient(os.path.join(pellaeon_dir("cache"), "pdbsearch"))
+        return self._pdbsearch.search(query, organism=organism, molecule=molecule, method=method, alone=alone, limit=limit)
+
     def prepare_compare(self, reference: str, other: str, chain: Optional[str] = None) -> Dict[str, Any]:
         from .analysis import prepare_compare
         return _run_on_main_thread(self.session, lambda: prepare_compare(self.session, reference, other, chain))
@@ -771,6 +825,16 @@ class ChimeraXExecutor:
     def sequence_identity(self, spec: str = "", chain: Optional[str] = None) -> Dict[str, Any]:
         from .analysis import sequence_identity
         return _run_on_main_thread(self.session, lambda: sequence_identity(self.session, spec, chain))
+
+    def snow(self, amount: str = "normal", stop: bool = False) -> Dict[str, Any]:
+        from .snow import snow
+        return _run_on_main_thread(self.session, lambda: snow(self.session, amount, stop))
+
+    def snowing(self) -> bool:
+        try:
+            return any(type(m).__name__ == "SnowModel" for m in self.session.models.list())
+        except Exception:  # noqa: BLE001
+            return False
 
     def close_windows(self, which: str = "sequence") -> Dict[str, Any]:
         from .analysis import close_windows
@@ -875,6 +939,14 @@ class ChimeraXExecutor:
     def find_sequence(self, seq: str) -> List[str]:
         from .analysis import find_sequence
         return _run_on_main_thread(self.session, lambda: find_sequence(self.session, seq))
+
+    def chain_sequence(self, spec: str) -> Dict[str, Any]:
+        from .analysis import chain_sequence
+        return _run_on_main_thread(self.session, lambda: chain_sequence(self.session, spec))
+
+    def spec_numbers(self, spec: str, attribute: str = "", to: str = "") -> Dict[str, Any]:
+        from .analysis import spec_numbers
+        return _run_on_main_thread(self.session, lambda: spec_numbers(self.session, spec, attribute, to))
 
     def count_residues(self, spec: str) -> int:
         from .analysis import count_residues
@@ -1006,10 +1078,15 @@ class ChimeraXExecutor:
                             rng = "%d-%d" % (int(nums.min()), int(nums.max())) if len(nums) else ""
                         except Exception:
                             rng = ""
-                        chains.append({"id": c.chain_id, "range": rng,
+                        try:   # residues of the chain's sequence with no coordinates ("how many are missing" was answered "cannot tell")
+                            missing = int(c.num_residues) - int(c.num_existing_residues)
+                        except Exception:  # noqa: BLE001
+                            missing = 0
+                        chains.append({"id": c.chain_id, "range": rng, "missing": max(0, missing),
                                        "residues": int(sum(1 for r in res if r.polymer_type != 0)),
                                        "description": (c.description or "")[:40] if getattr(c, "description", None) else ""})
                     entry["chains"] = chains[:26]
+                    entry["n_chains"] = len(chains)
                     try:
                         ligs = m.atoms.filter(m.atoms.structure_categories == "ligand")
                         if len(ligs):

@@ -8,7 +8,7 @@ import sys
 DEFAULTS = {
     "configured": False, "preset": "ollama", "provider": "ollama", "model": "qwen3:8b", "base_url": "",
     "autonomy": "auto", "allow_python": False, "readable_labels": True, "initiative": "minimal", "figures_dir": "", "vision": False, "think": False, "temperature": 0.2,
-    "docs_per_turn": 6, "show_tool_details": True, "last_conversation": "", "effort": "",
+    "docs_per_turn": 6, "show_tool_details": True, "show_command_details": False, "last_conversation": "", "effort": "",
     "chimera_port": 0, "chimera_path": "",
 }
 

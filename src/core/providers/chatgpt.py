@@ -21,9 +21,9 @@ from . import chatgpt_auth as auth
 
 DEFAULT_MODEL = "gpt-6-luna"
 # The model catalog is filtered by client version: with 0.0.0 (or 0.153) the gpt-6 Sol and Luna models are not
-# listed at all, and below 0.165 the gpt-6.1 models are not. Keep this at a current Codex CLI release
-# (github.com/openai/codex/releases).
-CLIENT_VERSION = "0.165.0"
+# listed at all, below 0.165 the gpt-6.1 models are not, and below 0.166 the gpt-6.2 models are not. Keep this at a
+# current Codex CLI release (github.com/openai/codex/releases).
+CLIENT_VERSION = "0.170.0"
 USER_AGENT = "codex_cli_rs/%s (Pellaeon; ChimeraX)" % CLIENT_VERSION     # the backend accepts first-party originators only
 LITE_HEADER = "x-openai-internal-codex-responses-lite"
 # models the catalog marks use_responses_lite; used only when the catalog cannot be read

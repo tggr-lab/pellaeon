@@ -86,7 +86,7 @@ release before it reaches the Toolshed.</p>
 </ol>
 <h2 id="choosing-an-ai">Choosing an AI</h2>
 <p>The first time the panel opens it shows provider cards. There is one decision to make: <strong>local or cloud</strong>. Local (Ollama) needs no account and no key, but needs a machine with a reasonable GPU and a one-time model download of a few GB. Cloud needs a key, or a ChatGPT Plus/Pro account.</p>
-<p>If you have a ChatGPT Plus or Pro account, press <strong>Sign in with ChatGPT</strong>: no key, and its <code>gpt-6-sol</code> has the highest score in the feature comparison on <a href="models.html">Tested models</a>. Otherwise start with Google Gemini: the free key takes two minutes at <a href="https://aistudio.google.com/apikey">aistudio.google.com/apikey</a>, needs a Google account but no credit card, and Pellaeon uses <code>gemini-flash-lite-latest</code> on it. In the EEA, the UK or Switzerland, read <a href="https://ai.google.dev/gemini-api/terms">Google's terms</a> first, because they limit the free tier there; Mistral is the other free route. If you would rather not send anything to a provider, install Ollama and pull <code>qwen3:8b</code> instead.</p>
+<p>If you have a ChatGPT Plus or Pro account, press <strong>Sign in with ChatGPT</strong>: no key, and its <code>gpt-6-sol</code> has the highest score in the feature comparison on <a href="models.html">Tested models</a>. Otherwise start with Google Gemini: the free key takes two minutes at <a href="https://aistudio.google.com/apikey">aistudio.google.com/apikey</a>, needs a Google account but no credit card, and Pellaeon uses <code>gemini-4-hydrogen</code> on it (<code>gemini-flash-lite-latest</code> answers faster). In the EEA, the UK or Switzerland, read <a href="https://ai.google.dev/gemini-api/terms">Google's terms</a> first, because they limit the free tier there; Mistral is the other free route. If you would rather not send anything to a provider, install Ollama and pull <code>qwen3:8b</code> instead.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -109,12 +109,12 @@ release before it reaches the Toolshed.</p>
 <tr>
 <td><strong>Google Gemini</strong> (recommended)</td>
 <td><a href="https://aistudio.google.com/apikey">aistudio.google.com/apikey</a>, Google account, no credit card</td>
-<td>free tier, 15 requests a minute on Flash-Lite plus a daily cap</td>
+<td>free tier, with limits per minute and per day</td>
 </tr>
 <tr>
 <td><strong>Mistral</strong></td>
-<td><a href="https://console.mistral.ai/api-keys">console.mistral.ai/api-keys</a>, phone verification, no credit card</td>
-<td>free tier, about 190 requests a minute</td>
+<td><a href="https://console.mistral.ai/api-keys">console.mistral.ai/api-keys</a>, a paid plan is needed: a key without one was refused in December 2026</td>
+<td>paid</td>
 </tr>
 <tr>
 <td><strong>Anthropic Claude</strong></td>
@@ -149,7 +149,7 @@ release before it reaches the Toolshed.</p>
 <p>When a limit is hit Pellaeon waits and retries rather than failing, and on the tightest tiers it automatically shortens its prompt to fit. A quota that resets tomorrow is reported plainly instead of being retried.</p>
 <h2 id="privacy">Privacy</h2>
 <p>With a local Ollama server, model requests are processed on your computer. Fetching structures and annotations still contacts external databases (PDB, AlphaFold DB, UniProt, ClinVar, ConSurf-DB). With a cloud provider, your request, the list of open models, the current selection, the commands you ran by hand in ChimeraX since your previous request (with their output) and any table you loaded are sent to that provider. Screenshots of the 3D view are shared only when the review-the-view option is enabled in Settings; a picture you attach to a request is sent with it.</p>
-<p>The free tiers of Mistral and Gemini are evaluation tiers, and both may use your requests to improve their models. For unpublished work, use a local model through Ollama, or check the provider's data-handling terms before you paste a key: <a href="https://mistral.ai/terms">Mistral</a>, <a href="https://ai.google.dev/gemini-api/terms">Google</a>.</p>
+<p>Gemini's free tier is an evaluation tier, and Google may use your requests to improve its models. For unpublished work, use a local model through Ollama, or check the provider's data-handling terms before you paste a key: <a href="https://mistral.ai/terms">Mistral</a>, <a href="https://ai.google.dev/gemini-api/terms">Google</a>.</p>
 <p>This website counts page visits with <a href="https://www.goatcounter.com/">GoatCounter</a>, which sets no cookies and keeps no profile of visitors. The Pellaeon program does not contact it.</p>
 <h2 id="reporting-a-problem">Reporting a problem</h2>
 <p>The <strong>?</strong> button in the panel has <em>Report a problem…</em>: it copies a report to the clipboard and opens a new <a href="https://github.com/tggr-lab/pellaeon/issues">GitHub issue</a>, empty, in your browser. The report has the Pellaeon and ChimeraX versions, the provider and model, and the last two turns of the chat with the commands that ran and their errors. Paths and web addresses are replaced; keys from Settings are not part of the report. Nothing is in the address of the page: paste the report, read it, and post it only if you are happy with it, since the chat itself may contain things you typed. <em>Copy report</em> puts the same text on the clipboard for an email, and <em>Copy chat</em> copies the whole conversation.</p>
@@ -182,7 +182,7 @@ release before it reaches the Toolshed.</p>
 </table></div>
 <p>Chats are saved there as JSON, and <code>learned.json</code> holds the command corrections Pellaeon learns, each tied to the ChimeraX version it was learned under (Settings ▸ <em>Remember command fixes</em>; <em>view</em> lists them). Delete the folder to start clean.</p></article></div></main>
 <script>(function(){function sync(){var open=window.innerWidth>=820;document.querySelectorAll(".toc details").forEach(function(d){if(open)d.setAttribute("open","");else d.removeAttribute("open");});}sync();window.addEventListener("resize",sync);})();</script>
-<footer><div class="in">Pellaeon v0.2.16 · <a href="https://doi.org/10.5281/zenodo.23395411" title="Amir, Y. Pellaeon: an AI assistant for UCSF ChimeraX. Zenodo. https://doi.org/10.5281/zenodo.23395411">Cite: doi:10.5281/zenodo.23395411</a> · MIT license · Named after Gilad Pellaeon, captain of the <i>Chimaera</i>. Not affiliated with UCSF. · <a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxpellaeon">ChimeraX Toolshed</a> · <a href="https://github.com/tggr-lab/pellaeon/releases">Releases</a><br><span class="credits"><a href="https://github.com/tggr-lab" title="Translational Genetics and Genomics Research Lab"><img class="lab" src="img/tggr.png" alt="TGGR Lab"></a><span>Made by <a href="https://github.com/YAMIR-1138">Yam Amir</a> at the <a href="https://github.com/tggr-lab">TGGR Lab</a>.</span></span></div></footer>
+<footer><div class="in">Pellaeon v0.3.0 · <a href="https://doi.org/10.5281/zenodo.23395411" title="Amir, Y. Pellaeon: an AI assistant for UCSF ChimeraX. Zenodo. https://doi.org/10.5281/zenodo.23395411">Cite: doi:10.5281/zenodo.23395411</a> · MIT license · Named after Gilad Pellaeon, captain of the <i>Chimaera</i>. Not affiliated with UCSF. · <a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxpellaeon">ChimeraX Toolshed</a> · <a href="https://github.com/tggr-lab/pellaeon/releases">Releases</a><br><span class="credits"><a href="https://github.com/tggr-lab" title="Translational Genetics and Genomics Research Lab"><img class="lab" src="img/tggr.png" alt="TGGR Lab"></a><span>Made by <a href="https://github.com/YAMIR-1138">Yam Amir</a> at the <a href="https://github.com/tggr-lab">TGGR Lab</a>.</span></span></div></footer>
 <script>
 (function(){
   document.querySelectorAll(".demo-panel").forEach(function(panel){

@@ -20,7 +20,9 @@ def _inline(text: str) -> str:
     text = _INLINE_CODE.sub(lambda m: "<code>%s</code>" % m.group(1), text)
     text = _BOLD.sub(lambda m: "<strong>%s</strong>" % m.group(1), text)
     text = _ITALIC.sub(lambda m: "<em>%s</em>" % m.group(1), text)
-    text = _LINK.sub(lambda m: '<a href="%s" target="_blank">%s</a>' % (html.escape(m.group(2), quote=True), m.group(1)), text)
+    # the address is already escaped (the whole line was, above) and the pattern lets no quote through: escaping it
+    # again turned every & of a query into &amp;amp; and broke the link
+    text = _LINK.sub(lambda m: '<a href="%s" target="_blank">%s</a>' % (m.group(2), m.group(1)), text)
     return text
 
 
