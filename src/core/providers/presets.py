@@ -31,12 +31,13 @@ PRESETS: List[Dict[str, Any]] = [
     },
     {
         "id": "gemini", "provider": "gemini", "label": "Google Gemini (free, nothing to install)",
-        "base_url": "https://generativelanguage.googleapis.com", "model": "gemini-4-hydrogen",
+        "base_url": "https://generativelanguage.googleapis.com", "model": "gemini-flash-lite-latest",
         "key_env": "GOOGLE_API_KEY", "free": True, "needs_key": True,
-        "models_hint": ["gemini-4-hydrogen", "gemini-flash-lite-latest", "gemini-flash-latest", "gemini-4-neon"],
+        "models_hint": ["gemini-flash-lite-latest", "gemini-4-hydrogen", "gemini-flash-latest", "gemini-4-neon"],
         "blurb": "Easiest start: get a free key at aistudio.google.com (2 minutes, no credit card), paste it here. "
-                 "Gemini 4 Hydrogen is the default, a stronger model than Flash-Lite that also answers on a free key. Flash-Lite "
-                 "answers faster if Hydrogen feels slow; Pellaeon waits and retries when a rate limit hits. Neon and "
+                 "Flash-Lite is the default: it answers in a couple of seconds. Gemini 4 Hydrogen also answers on a free key "
+                 "and scores about the same, but it thinks first and makes about twice as many tool calls, and each call is "
+                 "a request against the free key's daily limit. Pellaeon waits and retries when a rate limit hits. Neon and "
                  "the Pro models answer only with billing enabled.",
         "key_url": "https://aistudio.google.com/apikey",
     },

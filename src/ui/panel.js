@@ -1607,6 +1607,16 @@
       $("m-scripts").title = it.title;
     },
     question(m) { questionCard(m); },
+    offer(m) {
+      // commands from an explanation (they parse); nothing runs until Apply is pressed (same path as "rerun")
+      const t = turn(m.id);
+      const card = document.createElement("div");
+      card.className = "card offer";
+      card.innerHTML = (m.commands || []).map((c) => '<div class="rrow"><code>' + esc(c) + '</code> <button class="secondary small" data-apply="' + esc(c) + '" title="Run this command">Apply</button></div>').join("");
+      t.el.appendChild(card);
+      t.textEl = null;
+      scrollDown();
+    },
     status(m) { $("status").textContent = m.text || ""; },
     busy(m) { setBusy(!!m.busy); },
     undo_state(m) {
@@ -1818,6 +1828,7 @@
         copyText(b.dataset.copy);
         return;
       }
+      if (b && b.dataset.apply) { send("apply", {}, [b.dataset.apply]); return; }
       if (b && b.dataset.rerun) { send("rerun", {}, [b.dataset.rerun]); return; }
       if (b && b.dataset.rerunList) { try { send("rerun", {}, JSON.parse(b.dataset.rerunList)); } catch (err) { console.error(err); } return; }
       if (b && b.dataset.undo) { send("undo"); b.remove(); return; }

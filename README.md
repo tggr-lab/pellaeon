@@ -24,8 +24,8 @@ Offline: download the `.whl` from [Releases](https://github.com/tggr-lab/pellaeo
 
 ## Models
 
-- **ChatGPT Plus/Pro account (recommended if you have one):** sign in from Settings, no API key. gpt-6-sol has the highest score in the feature comparison (Tested models); gpt-6.1 Sol and Terra are listed too, with a reasoning-level choice in Settings.
-- **Free, no card:** Google Gemini (a free key from AI Studio).
+- **ChatGPT Plus/Pro account (recommended if you have one):** sign in from Settings, no API key. gpt-6-sol has the highest score in the feature comparison (Tested models); the gpt-6.1 and gpt-6.2 models are listed too, with a reasoning-level choice in Settings.
+- **Free, no card:** Google Gemini (a free key from AI Studio); Pellaeon suggests `gemini-4-hydrogen`.
 - **Local, private:** Ollama on your own computer (`gemma4:12b` on a 12 GB GPU, `qwen3:8b` on 8 GB).
 - **Paid:** Anthropic Claude, OpenAI, Mistral, or any OpenAI-compatible server (OpenRouter, Groq, LM Studio).
 
@@ -44,7 +44,7 @@ Keys stay on your computer. How to get a key, and how each model did on our test
 - **Map your data:** a residue table, UniProt features, ClinVar variants, ConSurf conservation or AlphaMissense scores, placed in the structure's own numbering with a color key.
 - **Make figures:** publication look, tidy overlapping labels, save the image with a replayable `.cxc` script and a report: legend, Methods paragraph, sources with release and retrieval date, commands, citations.
 
-Every reply lists the commands it ran, with copy, re-run and a docs link. Closing, deleting, saving and scripts wait for your OK; Stop ends a batch after the running command. Undo (↶) puts ChimeraX back to how it was before the last request.
+Every reply lists the commands it ran, with copy, re-run and a docs link. Counts, distances, residue numbers and sequence positions are computed by Pellaeon's tools rather than the model, and each value shows the tool call it came from. Closing, deleting and saving wait for your OK; scripts the model writes are off unless you allow them in that chat, and each one is shown before it runs; Stop ends a batch after the running command. Undo (↶) puts ChimeraX back to how it was before the last request.
 
 Membrane proteins get OPM's orientation on request, receptors their GPCRdb structures and inactive/active models, and ConSurf coloring uses its nine grades.
 

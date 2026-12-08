@@ -24,6 +24,7 @@ from .recovery import split_joined, _looks_like_prose
 from .tools import shortlist, tool_specs
 from .beacons import mentions_structures
 from . import effects
+from . import toolargs
 from . import seqtools
 from .annotate import CLINVAR_KINDS
 from .resid import ALIGN_IDENTITY_CHOSEN, ResId
@@ -32,6 +33,12 @@ from .providers.base import Provider, ProviderError
 
 MAX_TOOL_ROUNDS = 12
 MAX_CONSECUTIVE_ERRORS = 3
+# commands a model may run for one request: ordinary requests use far fewer, and a model caught in a loop can
+# run hundreds. At the cap the turn stops and says so.
+MAX_COMMANDS_PER_TURN = 100
+MAX_OFFERS = 8   # commands offered with Apply from one answer: a how-to block of four steps was cut to three
+CAP_REPLY = ("I stopped after running %d commands for this request, which is more than any request should need. "
+             "Tell me how you'd like to continue." % MAX_COMMANDS_PER_TURN)
 COMPACT_AFTER_MESSAGES = 80
 COMPACT_AFTER_TOKENS = 60000
 
@@ -89,6 +96,12 @@ NUDGE_AFTER_ERROR = ("(system) The last command failed and you stopped without r
                      "request is NOT done. Run the corrected commands now with run_commands (use the suggestion/usage in "
                      "the error result). Do not describe commands in text without running them. Only if ChimeraX truly "
                      "cannot do it, say so in one sentence.")
+
+NUDGE_AFTER_ERROR_QUESTION = ("(system) Your last tool call failed and you stopped, so the user's question is NOT answered. "
+                              "The error result says what was wrong (and may list the real atom names or a suggestion): "
+                              "call the tool again now with the corrected arguments, then answer from its result. Do not ask "
+                              "the user to confirm a correction you can make yourself. Only if it truly cannot be computed, "
+                              "say so in one sentence.")
 
 NUDGE_ONLY = ("(system) The user said ONLY, but nothing was hidden. Hide everything else first, then show the part: "
               "e.g. run_commands([\"hide #1 target acs\", \"cartoon #1/B\", \"show #1/B atoms\"]) for 'only chain B', "
@@ -194,6 +207,7 @@ _CHECKED_WORDS = ("color", "colour", "select", "style", "show", "hide", "cartoon
 _WHICH_MODEL_RE = re.compile(r"\b(which|what|specify( the)?|need to know which)\s+(model|structure|selection|one)\b|\bspecific model\b", re.I)
 NUDGE_ONE_MODEL = ("(system) Exactly ONE model is open (see the state: it is #1). It is the target. Do not ask which model; "
                    "run the commands on #1 now with run_commands.")
+EMPTY_TWICE = "The model returned an empty answer twice. Please try again or rephrase."
 COMMANDS_ONLY = ("(system) You did not call the tool. Reply with ONLY the ChimeraX command lines that do what the user asked, "
                  "one command per line, no prose, no numbering, no backticks. Example:\ncolor #1 bychain\nshow ligand atoms")
 _LOOK_RE = re.compile(r"\b(look at|take a look|have a look|check|review|inspect|how does it look|does it look|what do you see|see the view|the screen|screenshot)\b", re.I)
@@ -333,7 +347,7 @@ _ANNOT_RE = re.compile(r"\b(clinvar|variants?|mutations?|domains?|transmembrane|
 _TOOL_NAMES = {"snow", "mutation_effect", "annotate", "compare_structures", "table_overlay", "tidy_labels", "explain_residue", "save_figure", "resolve_protein", "protein_features", "search_docs", "get_state",
                "command_usage", "run_python", "look_at_view", "ask_user", "run_commands", "map_numbering", "apply_figure_style", "compare_contacts", "fetch_annotation", "find_structures",
                "sequence_identity", "close_windows", "membrane_view", "gpcr_states", "view_axis", "undo_last_request",
-               "sequence_positions", "count_atoms", "sequence_position", "count_atom", "search_pdb", "calculate"}
+               "sequence_positions", "count_atoms", "sequence_position", "count_atom", "search_pdb", "calculate", "residue_groups"}
 # near misses of a tool name, as small models write them
 # commands that change the open structure's data; a model reaching for one to answer a question changes what the
 # user is looking at (`dssp` run before counting strand residues, 43.4% became 27.6%)
@@ -409,11 +423,96 @@ command commands script recipe file files view image""".split())
 # A model writes our tool names as ChimeraX commands: `membrane_view #1`, `gpcr_states protein=P25116`.
 # These are dispatched as the tool they name (a `#1` goes to the tool's model argument).
 _MODEL_ARGS = ("model", "models", "reference", "other", "residue", "keep")
+# argument names a model gives the bare value of a command (`open(file="3pxo")` is `open 3pxo`)
+_POSITIONAL_KEYS = {"file", "files", "filename", "path", "pdb_id", "pdb", "id", "name", "model", "models", "spec",
+                    "structure", "structures", "atoms", "target"}
 _NOT_DISPATCHED = {"run_commands", "ask_user", "run_python"}
 # words that join two model specs in a tool line; never a value. After the first spec, a word of
 # _TOWARD_WORDS names the second spec as the one the first is placed on (the reference).
 _SPEC_JOINERS = {"to", "onto", "into", "on", "against", "vs", "versus", "and", "with", "from", "than"}
 _TOWARD_WORDS = {"to", "onto", "into", "on", "against"}
+
+
+# "just" alone is a softener ("just show me residue 45"), so only "only" triggers, plus "just the X" opening a request
+_ONLY_SHOW_RE = re.compile(r"\bonly\s+(?:show|display|keep|want)\b|\b(?:show|display|see|keep|want|leave)\b(?:\s+me)?\s+only\b"
+                           r"|^\s*(?:only|just)\s+(?:the\s|chains?\s)|\bi\s+only\s+want\b", re.I)
+_ONLY_NOT_ATOMS_RE = re.compile(r"\b(?:only|just)\b[^.;?!]{0,60}?\b(?:density|maps?|surfaces?|patch|h-?bonds?|hydrogen\s+bonds?|contacts?|clashes|"
+                                r"labels?|distances?|mesh|volume|interactions?)\b", re.I)
+# "only their atoms while the rest stays in cartoon": the rest is to be kept, so hiding it is wrong
+_REST_KEPT_RE = re.compile(r"\b(?:the\s+rest|everything\s+else|remainder|other\s+(?:residues|chains|parts))\b[^.;?!]{0,40}?"
+                           r"\b(?:stays?|staying|remains?|remaining|kept|still|as\s+(?:is|it\s+was))\b"
+                           r"|\b(?:keep|leave)\s+(?:the\s+rest|everything\s+else)\b", re.I)
+_RESTRICTING_RE = re.compile(r"^\s*(?:surface\s+zone|volume\s+zone|volume\b.*\bzone\b|hbonds|contacts|clashes|sym)\b", re.I)
+_SHOW_PART_RE = re.compile(r"^\s*(?:show|display|cartoon|ribbon)\s+(?!hide\b|style\b|tether\b|suppress\w*\b)\S", re.I)
+
+
+def only_means_hide_the_rest(request: str, ran: List[str]) -> bool:
+    """'only chain B', 'just the cartoon', 'only show me the conserved residues': show that part and hide the rest of
+    the structure. Not 'this entry is only one chain', not 'only the density within 2 A' or 'only the hydrogen bonds'
+    (those are about a map, a surface or bonds, and hiding the atoms is no part of them), and not when a zone or a
+    bond search already did the restricting."""
+    text = request or ""
+    return bool(_ONLY_SHOW_RE.search(text)) and not _ONLY_NOT_ATOMS_RE.search(text) and not _REST_KEPT_RE.search(text) and not any(_RESTRICTING_RE.match(c) for c in ran or [])
+
+
+_ONLY_ATOMS_RE = re.compile(r"\bonly\b[^.;?!]{0,30}\b(?:atoms?|sticks?|side\s*chains?)\b", re.I)
+
+
+def only_atoms_rest_kept(request: str) -> bool:
+    """'only their atoms while the rest of the protein stays in cartoon': hide the other atoms, not the cartoon."""
+    text = request or ""
+    return bool(_REST_KEPT_RE.search(text) and _ONLY_ATOMS_RE.search(text) and _ONLY_SHOW_RE.search(text))
+
+
+_ASSEMBLY_VERB_RE = re.compile(r"\b(?:build|make|generate|create|show|get|assemble|give|want|see|display)\b", re.I)
+_ASSEMBLY_NOUN_RE = re.compile(r"\b(?:assembl\w+|biological unit|bio(?:logical)?\s*unit|oligomer|(?:di|tri|tetra|penta|hexa|hepta|octa|deca|dodeca)mer|capsid)\b", re.I)
+
+
+def asks_for_the_assembly(text: str) -> bool:
+    """A request to build or show the biological assembly, in either word order ("the real unit is a trimer, can you
+    build that"). Not a question about which assemblies exist, and not 'the asymmetric unit, not the assembly'."""
+    t = text or ""
+    return bool(_ASSEMBLY_VERB_RE.search(t) and _ASSEMBLY_NOUN_RE.search(t)) and not _NOT_ASSEMBLY_RE.search(t)
+
+
+_NOT_ASSEMBLY_RE = re.compile(r"\basymmetric unit\b|\b(?:not|without|no|instead of)\s+(?:the\s+|an?\s+)?(?:\w+\s+)?assembl"
+                              r"|\b(?:which|what|how many|list|available|exist|defined)\b[^.?]{0,30}\bassembl\w*|\bassembl\w*\b[^.?]{0,20}\b(?:available|exist|are there|defined)\b", re.I)
+
+
+def switched_off(name: str) -> bool:
+    """A mechanism turned off for a paired test run (PELLAEON_OFF=args,route,...). Not a user setting."""
+    return name in {x.strip() for x in os.environ.get("PELLAEON_OFF", "").split(",") if x.strip()}
+
+
+def switched_on(name: str) -> bool:
+    """A mechanism that is off by default, turned on for a paired test run (PELLAEON_ON=segments,...). Not a user setting."""
+    return name in {x.strip() for x in os.environ.get("PELLAEON_ON", "").split(",") if x.strip()}
+
+
+def _tool_parameters(name: str) -> Dict[str, Any]:
+    from . import tools as tools_mod
+    from .schema import ToolSpec
+    spec = next((t for t in vars(tools_mod).values() if isinstance(t, ToolSpec) and t.name == name), None)
+    return (spec.parameters or {}) if spec is not None else {}
+
+
+_VIEW_WORD_RE = re.compile(r"^view\s+(?:(#[\d.,-]+(?:/[\w,-]+)?)\s*&?\s*)?(?:from\s+(?:the\s+)?)?(side|upright|vertical|top|above)\b\s*(?:view)?\s*$", re.I)
+
+
+def view_word_as_tool(command: str, request: str = "") -> Optional[Tuple[str, Dict[str, Any]]]:
+    """`view side`, `view #4 top`: ChimeraX has no such option and the model meant the view_axis tool. Which axis is
+    read from the word and, for a side view, from the request (standing up or lying along the window)."""
+    m = _VIEW_WORD_RE.match((command or "").strip())
+    if not m:
+        return None
+    word = m.group(2).lower()
+    if word in ("top", "above"):
+        axis = "short"
+    elif word in ("upright", "vertical") or re.search(r"\b(upright|vertical\w*|standing|stand up|membrane|helices)\b", request or "", re.I):
+        axis = "upright"
+    else:
+        axis = "side"
+    return "view_axis", dict({"axis": axis}, **({"model": m.group(1)} if m.group(1) else {}))
 
 
 def _coerce(value: str, schema: Dict[str, Any]):
@@ -451,6 +550,17 @@ def parse_tool_line(line: str) -> Optional[Tuple[str, Dict[str, Any]]]:
         return None
     name, rest = m.group(1).lower(), m.group(2)
     name = _TOOL_ALIASES.get(name, name)
+    front = not switched_off("args")
+    if front:
+        rest = toolargs.join_spaced_sequence(rest)
+    if front and name == "count_atoms" and "=" in rest:
+        # `count_atoms spec=#1/A:296@NZ to=#1/A:113@OE1,OE2`: each value runs to the next argument name, so a spec
+        # keeps its commas and its spaces
+        parts = re.split(r"(?:^|\s)(spec|to|attribute)\s*=\s*", rest)
+        got = {k: v.strip().rstrip(",").strip().strip("\"'").strip() for k, v in zip(parts[1::2], parts[2::2])}
+        got = {k: v for k, v in got.items() if v}
+        if got.get("spec") and not parts[0].strip():
+            return name, got
     if name in ("sequence_positions", "count_atoms") and "=" not in rest:
         # `sequence_positions #1/A:57`, `count_atoms #1/A:GLY bfactor`: the spec says it all
         text = rest.strip()
@@ -475,7 +585,10 @@ def parse_tool_line(line: str) -> Optional[Tuple[str, Dict[str, Any]]]:
     required = list((spec.parameters or {}).get("required") or [])
     args: Dict[str, Any] = {}
     # key=value anywhere; key: value only for a real argument name not inside a spec (#1/A:87 is a residue)
-    kv = re.compile(r"(?<![\w/#:@.])([A-Za-z_]+)\s*(=|:)\s*(\[[^\]]*\]|\"[^\"]*\"|'[^']*'|[^\s,]+)")
+    # an unquoted value keeps a comma that is followed by more of the value (`@OE1,OE2`, `inactive,active`), and
+    # ends at one that is followed by a space or by the next argument name
+    unquoted = r"(?:[^\s,]|,(?![A-Za-z_]+\s*=)(?=\S))+" if front else r"[^\s,]+"
+    kv = re.compile(r"(?<![\w/#:@.])([A-Za-z_]+)\s*(=|:)\s*(\[[^\]]*\]|\"[^\"]*\"|'[^']*'|" + unquoted + ")")
 
     def take(mo):
         k, sep, v = mo.group(1), mo.group(2), mo.group(3)
@@ -610,6 +723,28 @@ _QUESTION_STARTS = ("what", "why", "how", "which", "where", "when", "who", "is",
 _SMALL_TALK = {"thanks", "thank", "thx", "ok", "okay", "cool", "nice", "great", "hi", "hello", "hey", "bye", "good", "perfect"}
 
 
+def movie_wait(commands: List[str]) -> Tuple[List[str], str]:
+    """`movie record` then `movie encode` in one batch with no `wait` between: no frame is drawn in between, so the
+    encode always fails with "No frames have been recorded". Insert a
+    wait as long as what plays: the frames of a `coordset` or a `turn`/`roll`/`rock` count, else 60."""
+    words = [first_word(c) for c in commands]
+    rec = next((i for i, c in enumerate(commands) if re.match(r"^\s*movie\s+record\b", c, re.I)), None)
+    enc = next((i for i, c in enumerate(commands) if re.match(r"^\s*movie\s+encode\b", c, re.I)), None)
+    if rec is None or enc is None or enc < rec or "wait" in words[rec + 1:enc]:
+        return commands, ""
+    frames = 0
+    for c in commands[:enc]:
+        m = re.match(r"^\s*coordset\s+\S+\s+(-?\d+)\s*,\s*(-?\d+)", c)
+        if m:
+            frames = max(frames, abs(int(m.group(2)) - int(m.group(1))) + 1)
+        m = re.match(r"^\s*(turn|roll|rock|wobble)\b.*?\s(\d+)\s*$", c)
+        if m and int(m.group(2)) < 2000:
+            frames = max(frames, int(m.group(2)))
+    frames = frames or 60
+    out = commands[:enc] + ["wait %d" % frames] + commands[enc:]
+    return out, ("`wait %d` added before `movie encode`: without it no frame is recorded" % frames)
+
+
 def looks_like_action_request(text: str) -> bool:
     t = (text or "").strip().lower()
     if not t or t.startswith("(system)"):
@@ -622,6 +757,18 @@ def looks_like_action_request(text: str) -> bool:
     if t.endswith("?") or words[0] in _QUESTION_STARTS:
         return False
     return True
+
+
+# a how-to question: asks how something is done, not for it to be done. "can you color chain A blue?" and "please
+# hide the waters?" are requests, not how-to questions (Apply offers only for these)
+_HOWTO_RE = re.compile(r"^\s*(?:(?:so|ok|okay|hi|hey)[,!]?\s+)?(?:how\b(?!\s+(?:much|many|similar|far|close|near|big|long|large|small|often|old|well|compact)\b)|is there (?:a|any)\b|are there\b|what(?:'s| is| are)? (?:the )?(?:command|way|syntax|option|keyword)s?\b|"
+                       r"which command\b|can i\b|could i\b|should i\b|do i\b|is it possible\b|does chimerax\b|can chimerax\b|"
+                       r"i (?:tried|was trying|am trying|'m trying)\b|i want to know how\b|why\b)", re.I)
+
+
+def looks_like_howto_question(text: str) -> bool:
+    t = (text or "").strip()
+    return bool(_HOWTO_RE.match(t)) or bool(re.search(r"\bhow (?:do|can|would|should) (?:i|you|one|we)\b", t, re.I))
 
 
 @dataclass
@@ -641,6 +788,8 @@ class Callbacks:
     # on_recovery({"covers": "models", "reason": ..., "request": ...}): said before a request changes anything
     # when no copy of the session could be saved, so undo will only close the models it opens
     on_recovery: Optional[Callable[[Dict[str, Any]], None]] = None
+    # on_offer(commands): commands from an explanation, checked to parse, offered with an Apply button (not run)
+    on_offer: Optional[Callable[[List[str]], None]] = None
 
 
 @dataclass
@@ -650,6 +799,7 @@ class TurnResult:
     usage: Usage = field(default_factory=Usage)
     asked_user: bool = False
     error: Optional[str] = None
+    offered: List[str] = field(default_factory=list)   # commands offered with Apply (see Agent._offer_commands)
 
 
 class Agent:
@@ -671,6 +821,8 @@ class Agent:
         self._failed_this_turn: set = set()
         self._failed_errors: Dict[str, str] = {}   # failed command -> its error, for the learned store
         self._ran_this_turn: List[str] = []
+        self._cmds_this_turn = 0   # commands the model sent this turn (MAX_COMMANDS_PER_TURN)
+        self._offers: List[str] = []   # commands offered with Apply this turn
         self._absent_this_turn: List[str] = []
         self._nothing_to_run = False
         self._impossible_ask: bool = False
@@ -774,6 +926,9 @@ class Agent:
             # the two previous requests count too (_prior_texts already ends with this one): "now for chain B"
             recent = " ".join(list(getattr(self, "_prior_texts", []))[-3:] + [text])
             specs = shortlist(specs, recent, self._tools_used())
+        if switched_on("segments") and self.config.edition == "chimerax" and hasattr(self.executor, "residue_groups"):
+            from .tools import RESIDUE_GROUPS
+            specs = specs + [RESIDUE_GROUPS]
         return specs
 
     def _tools_used(self) -> set:
@@ -824,17 +979,22 @@ class Agent:
         try:
             self._status("Thinking…")
             self._failed_this_turn = set()
+            self._chain_names_said = set()   # chain-name lines already given this turn (core.chainnames)
             self._seq_refused = set()     # sequences refused once this turn (sequence copy check)
             self._failed_errors = {}
             self._absent_this_turn = []
             self._nothing_to_run = False
             self._ran_this_turn = []
+            self._cmds_this_turn = 0
             if self.learned is not None:
                 self.learned.start_turn()
                 if looks_like_complaint(user_text):
                     self.learned.revoke_recent()   # what the previous turn "learned" led to this complaint
             self._contacts_runs = {}
             self._turn_text = user_text
+            self._offers = []
+            self._typed_said = set()
+            self._turn_start_len = len(self.conversation)
             self._coloring_sources = []
             self._windows_this_turn = []
             self._overlay_done = ""
@@ -857,6 +1017,9 @@ class Agent:
             self._turn_start_index = start_len
             self._user_text_upper += " " + user_text.upper()
             self._turn_text = user_text
+            self._offers = []
+            self._typed_said = set()
+            self._turn_start_len = len(self.conversation)
             self._checkpointed = False      # the restore point for undo is recorded before the first change (_ensure_checkpoint)
             self._manual = {}
             if hasattr(self.executor, "begin_turn"):
@@ -906,7 +1069,17 @@ class Agent:
                         text = self._explain_text(payload)
                         self.conversation.append(Message.assistant(text))
                         return TurnResult(text, len(self.conversation) - start_len, Usage(0, 0))
+            self._route = None
+            if self.config.guards and not switched_off("route") and hasattr(self.executor, "spec_numbers"):
+                # a question with a computed answer: Pellaeon makes the call and hands the model the result and the
+                # sentence that states it, before the model's first word. "Give its residue number." after the
+                # question only says how to answer.
+                from . import questions as _q
+                asked = user_text if self._question_only else _q.question_part(user_text, question_only)
+                if asked:
+                    self._prefetch_route(asked)
             if (self.config.edition == "chimerax" and self._question_only and hasattr(self.executor, "residue_provenance")
+                    and self._route is None
                     and _RES_Q_RE.search(user_text) and not _WHY_RE.search(user_text)
                     and os.environ.get("PELLAEON_RESIDUE_ENV", "on") != "off"):
                 # "is residue 30 buried?", "what does His87 touch?": measured first, then the model answers from it
@@ -958,7 +1131,13 @@ class Agent:
                 last_ctx = context
                 # not for a request ChimeraX cannot fulfil: pushing the model to "do it now" there
                 # makes it invent an unrelated action (a view reset, a publication preset)
-                if self.config.nudge_on_no_action and looks_like_action_request(user_text) and not self._impossible_ask:
+                if (self.config.nudge_on_no_action and not self._impossible_ask and not looks_like_action_request(user_text)
+                        and outcome.get("called_tool") and outcome.get("ended_after_error")):
+                    # a question whose tool call failed: the model explained the error and stopped ("the atoms are
+                    # named OE1 and OE2 ... let me know"). Retrying is what was asked; an action is not invented,
+                    # because it already chose a tool
+                    nudge = NUDGE_AFTER_ERROR_QUESTION
+                elif self.config.nudge_on_no_action and looks_like_action_request(user_text) and not self._impossible_ask:
                     ran = self._commands_since(start_len)
                     if not outcome.get("called_tool") and _WHICH_MODEL_RE.search(self._last_assistant_text()) and self._one_model_open():
                         nudge = NUDGE_ONE_MODEL   # asked which model although only one is open
@@ -972,9 +1151,15 @@ class Agent:
                           and not self._tool_called_since(start_len, "save_figure")):
                         # "opne 2gbp, hid the ions, and safe a pic": it replied "saved the picture to your desktop"
                         nudge = NUDGE_SAVE_CLAIM
-                    elif _ONLY_RE.search(user_text) and not any(
-                            (_HIDE_RE_CHIMERA if self.config.edition == "chimera" else _HIDE_RE).match(c) for c in ran):
-                        nudge = NUDGE_ONLY_CHIMERA if self.config.edition == "chimera" else NUDGE_ONLY
+                    elif (_ONLY_RE.search(user_text) if switched_off("only") or self.config.edition == "chimera" else only_means_hide_the_rest(user_text, ran)) \
+                            and not any((_HIDE_RE_CHIMERA if self.config.edition == "chimera" else _HIDE_RE).match(c) for c in ran):
+                        if self.config.edition == "chimera":
+                            nudge = NUDGE_ONLY_CHIMERA
+                        elif switched_off("only") or not self._show_only_what_was_shown():
+                            nudge = NUDGE_ONLY
+                    elif not switched_off("only") and self.config.edition != "chimera" and only_atoms_rest_kept(user_text) \
+                            and not any(_HIDE_RE.match(c) for c in ran):
+                        self._show_only_what_was_shown(target="a")   # hide the other atoms; the cartoon stays
                     elif _AA_TYPE_RE.search(user_text) and ran and not any(_AA_CLASS_RE.search(c) for c in ran) \
                             and not any(_MLP_RAN_RE.match(c) for c in ran) and not self._mentions_table(user_text):
                         nudge = NUDGE_AA       # residue-type coloring done with a wrong built-in scheme
@@ -1007,8 +1192,9 @@ class Agent:
                         nudge = NUDGE_NAMED     # heme/ATP/water addressed by invented residue numbers
                 if not nudge:
                     break
-                if attempt == 1 and not _ANNOUNCE_RE.search(self._last_assistant_text()):
-                    break  # second try only when the model keeps announcing instead of acting
+                if attempt == 1 and not _ANNOUNCE_RE.search(self._last_assistant_text()) and not outcome.get("ended_after_error"):
+                    break  # second try only when the model keeps announcing instead of acting, or failed again
+                self.nudges_sent = list(getattr(self, "nudges_sent", [])) + [next((k for k, v in globals().items() if k.startswith("NUDGE") and v is nudge), "other")]
                 self.conversation.append(Message.user(nudge, self._refreshed_context(last_ctx)))
                 outcome = self._loop(tools, cancel, usage)
                 if outcome.get("asked"):
@@ -1025,6 +1211,7 @@ class Agent:
                 # words-only turn and replaced correct answers ("ChimeraX cannot send email") with "Nothing ran."
                 self._commands_only_fallback(user_text, context, cancel, usage)
             self._canned_fallbacks(user_text, start_len)
+            self._require_facts(start_len, user_text)
             self._require_position_letters(start_len, cancel, usage)
             self._require_extreme_support(start_len, user_text, cancel, usage)
             self._state_the_facts(start_len, cancel, usage)
@@ -1032,11 +1219,15 @@ class Agent:
             self.total_usage.add(usage)
             self._maybe_compact()
             final = self._last_assistant_text()
+            if not switched_off("apply") and looks_like_howto_question(user_text) \
+                    and not self._ran_commands_since(start_len):
+                from .recovery import commands_in_explanation
+                self._offer_commands(commands_in_explanation(final, self._known_commands()))
             if self._images_refused and not images_note:
                 images_note = NO_VISION_NOTE if len(images) <= 1 else NO_VISION_NOTE.replace("the picture was", "the pictures were")
             if images_note:
                 final = images_note + "\n\n" + final if final else images_note
-            return TurnResult(final, len(self.conversation) - start_len, usage)
+            return TurnResult(final, len(self.conversation) - start_len, usage, offered=list(self._offers))
         except (TurnCancelled, Cancelled):
             self._close_dangling_tool_calls("Cancelled by the user before this tool ran.")
             self.conversation.append(Message.assistant("(stopped)"))
@@ -1103,14 +1294,23 @@ class Agent:
                 can_think = True
                 try:
                     caps = self.provider.capabilities() if hasattr(self.provider, "capabilities") else None
-                    can_think = caps is None or "thinking" in caps
+                    if switched_off("empty2"):
+                        can_think = caps is None or "thinking" in caps     # the old decision, unchanged
+                    else:
+                        can_think = not caps or "thinking" in caps   # unknown capabilities ([] after a failed /api/show): assume it can
                 except Exception:  # noqa: BLE001
                     pass
                 if getattr(self.provider, "name", "") == "ollama" and isinstance(opts, dict) and can_think:
                     restore = opts.get("think", None)
                     opts["think"] = True
+                # a model with no thinking mode gets the same form again and is empty again;
+                # without the tool definitions it answers in words, and command lines written in
+                # them still run through the text recovery below
+                plain = getattr(self.provider, "name", "") == "ollama" and not can_think and not switched_off("empty2")
+                if plain:
+                    self.empty_fallbacks = getattr(self, "empty_fallbacks", 0) + 1
                 try:
-                    reply, u = self._stream(tools, cancel)
+                    reply, u = self._stream([] if plain else tools, cancel)
                 finally:
                     if isinstance(opts, dict) and getattr(self.provider, "name", "") == "ollama":
                         if restore is None:
@@ -1119,12 +1319,17 @@ class Agent:
                             opts["think"] = restore
                 usage.add(u)
                 if not reply.text().strip() and not reply.tool_calls():
-                    reply = Message.assistant("The model returned an empty answer twice. Please try again or rephrase.")
+                    reply = Message.assistant(EMPTY_TWICE)
             calls = reply.tool_calls()
-            if not calls:
+            if not calls and not reply.meta.get("truncated"):
                 # a tool call written as text (small models do this): run what was clearly meant, through the same gate
+                # (never from a reply cut off at the token cap: its batch may be incomplete)
                 from .recovery import parse_textual_tool_call
                 cmds = parse_textual_tool_call(reply.text(), self._known_commands())
+                if cmds and not switched_off("apply") and looks_like_howto_question(getattr(self, "_turn_text", "")):
+                    # a how-to question: the commands are offered with an Apply button, not run
+                    self._offer_commands(cmds)
+                    cmds = []
                 if cmds:
                     call = ToolCall(new_id(), "run_commands", {"commands": cmds})
                     reply = Message("assistant", [TextPart(reply.text()), call])
@@ -1135,6 +1340,7 @@ class Agent:
                 return {"called_tool": called_tool, "asked": False, "ended_after_error": last_round_failed}
             results: List[ToolResult] = []
             asked = False
+            cap_hit = False
             any_error = cmd_error = False
             try:
                 for call in calls:
@@ -1152,6 +1358,24 @@ class Agent:
                         asked = True
                         continue
                     called_tool = True
+                    if call.name == "run_commands" and not switched_off("cmdcap"):
+                        from .recovery import split_joined
+                        raw = call.args.get("commands")
+                        raw = [raw] if isinstance(raw, str) else (list(raw) if isinstance(raw, (list, tuple)) else [])
+                        try:
+                            batch = split_joined([str(c) for c in raw])
+                        except Exception:  # noqa: BLE001  (malformed arguments: the dispatch reports them)
+                            batch = [str(c) for c in raw]
+                        room = MAX_COMMANDS_PER_TURN - self._cmds_this_turn
+                        if room <= 0:
+                            cap_hit = True
+                            results.append(ToolResult(call.id, call.name, "Not run: the limit of %d commands for one "
+                                                      "request is reached." % MAX_COMMANDS_PER_TURN, is_error=True))
+                            continue
+                        if len(batch) > room:
+                            call.args["commands"] = batch[:room]
+                            cap_hit = True
+                        self._cmds_this_turn += min(len(batch), room)
                     res, payload = self._dispatch(call)
                     any_error = any_error or res.is_error
                     cmd_error = cmd_error or (res.is_error and call.name == "run_commands")
@@ -1163,6 +1387,10 @@ class Agent:
                 self.conversation.append(Message.tool_results(results))
                 raise
             self.conversation.append(Message.tool_results(results))
+            if cap_hit:
+                self.command_caps = getattr(self, "command_caps", 0) + 1
+                self.conversation.append(Message.assistant(CAP_REPLY))
+                return {"called_tool": True, "asked": False}
             # "run the corrected command now" fits a failed ChimeraX command. After an analysis tool reported that
             # something is unavailable (no OPM entry), it made the model invent a fix: `turn y 180`, called done.
             last_round_failed = cmd_error
@@ -1331,6 +1559,155 @@ class Agent:
                     self.cb.on_computed("sequence_positions", args, payload)
                 except Exception:  # noqa: BLE001
                     pass
+
+    def _show_only_what_was_shown(self, target: str = "acs") -> bool:
+        """The request says 'only' and the model showed the part without hiding the rest. Nothing needs deciding:
+        Pellaeon hides the structure and shows that part again. False when the turn showed no part (then the model
+        is told, as before)."""
+        ran = list(getattr(self, "_ran_this_turn", []))
+        shown = [c for c in ran if _SHOW_PART_RE.match(c)]
+        models = {m for c in shown for m in re.findall(r"#\d+(?:\.\d+)*", c)}   # the full id: #1.2, not #1 (siblings)
+        # every shown part must name its model, and one model only: the hiding is scoped to it. A bare `cartoon` or
+        # `show` (the whole structure) cannot be replayed as a part, so then the model is told instead.
+        if shown and not models and not any(re.match(r"^\s*(?:show|display|cartoon|ribbon)\s*$", c, re.I) for c in ran):
+            # parts written without a model number (`show :GTP atoms`) act on the one structure when only one is
+            # open: the hiding is scoped to it (a reminder alone led a model to hide everything it had
+            # shown)
+            try:
+                ms = (self.executor.get_state() or {}).get("models") or []
+            except Exception:  # noqa: BLE001
+                ms = []
+            if len(ms) == 1 and re.fullmatch(r"#\d+", str(ms[0].get("id") or "")):
+                models = {str(ms[0]["id"])}
+                if all(not re.search(r"#\d", c) for c in shown):
+                    out = self.execute_commands(["hide %s target %s" % (str(ms[0]["id"]), target)] + shown, origin="pellaeon")
+                    if out.get("ok"):
+                        self.only_repairs = getattr(self, "only_repairs", 0) + 1
+                        return True
+                    return False
+        if not shown or len(models) != 1 or any(not re.search(r"#\d", c) for c in shown) \
+                or any(re.match(r"^\s*(?:show|display|cartoon|ribbon)\s*$", c, re.I) for c in ran):
+            return False
+        out = self.execute_commands(["hide %s target %s" % (models.pop(), target)] + shown, origin="pellaeon")
+        if not out.get("ok"):
+            return False
+        self.only_repairs = getattr(self, "only_repairs", 0) + 1
+        return True
+
+    def _build_the_one_assembly(self, commands: List[str], results: List[Dict[str, Any]]) -> List[str]:
+        """The request asks for the biological assembly and the model ran `sym #1`, which only lists the assemblies.
+        When the entry defines exactly one there is nothing to choose: Pellaeon builds it."""
+        text = getattr(self, "_turn_text", "") or ""
+        if not asks_for_the_assembly(text) or len(results) != len(commands):
+            return []
+        if any(re.match(r"^\s*sym\b.*\b(assembly|copies|clear)\b", c, re.I) for c in commands + list(getattr(self, "_ran_this_turn", []))):
+            return []
+        named = set(re.findall(r"(?<![\w/])(#\d+)\b", text))
+        for c, r in zip(commands, results):
+            m = re.match(r"^\s*sym\s+(#\d+)\s*$", c)
+            if not m or not r.get("ok"):
+                continue
+            if named and m.group(1) not in named:
+                continue          # the request is about another model
+            listed = set(re.findall(r"sym %s assembly (\w+)" % re.escape(m.group(1)), " ".join(map(str, r.get("info") or []))))
+            if len(listed) == 1:
+                self.assembly_builds = getattr(self, "assembly_builds", 0) + 1
+                return ["sym %s assembly %s" % (m.group(1), listed.pop())]
+        return []
+
+    def _route_for(self, text: str):
+        from . import questions
+        try:
+            return questions.route(text, self.executor.get_state())
+        except Exception:  # noqa: BLE001  the route must never break a turn
+            return None
+
+    def _run_route(self, route) -> Tuple[Any, Any, Any]:
+        """(tool result, payload, Answer or None) for a routed call; the rendered sentence travels in the result."""
+        call = ToolCall(new_id(), route.tool, dict(route.args))
+        res, payload = self._dispatch(call)
+        answer = None
+        if not res.is_error and isinstance(payload, dict) and "error" not in payload and route.render is not None:
+            try:
+                answer = route.render(payload)
+            except Exception:  # noqa: BLE001
+                answer = None
+        if answer is not None:
+            payload["answer"] = answer.text
+            res = ToolResult(res.call_id, res.name, json.dumps(dict({"answer": answer.text}, **{k: v for k, v in payload.items() if k != "answer"}),
+                                                              ensure_ascii=False), is_error=False)
+        return call, res, payload, answer
+
+    def _prefetch_route(self, user_text: str) -> None:
+        route = self._route_for(user_text)
+        if route is None:
+            return
+        try:
+            call, res, payload, answer = self._run_route(route)
+        except (TurnCancelled, Cancelled):
+            raise
+        except Exception:  # noqa: BLE001
+            return
+        if res.is_error or not isinstance(payload, dict) or "error" in payload:
+            return          # nothing is added: the model proceeds as it would have
+        self.conversation.append(Message("assistant", [call]))
+        self.conversation.append(Message.tool_results([res]))
+        self._route = (route, payload, answer)
+
+    def _require_facts(self, start_len: int, user_text: str) -> None:
+        """A routed question whose reply does not hold the computed value: the reply becomes the sentence Pellaeon
+        rendered from the tool's fields (after the model's own words when the turn also did something). A question
+        that came with a request ('How close does the ligand get to Asp 189 in 3ptb? Open it.') was not routed
+        before the model spoke; it is computed here, on the state the turn left, when the model computed nothing or
+        said it could not."""
+        if not self.config.guards or switched_off("route") or not hasattr(self.executor, "spec_numbers"):
+            return
+        from . import grounding, questions
+        try:
+            target = next((m for m in reversed(self.conversation[start_len:]) if m.role == "assistant" and m.text().strip()), None)
+            if target is None:
+                return
+            reply = target.text()
+            got = getattr(self, "_route", None)
+            if got is None:
+                if self._question_only:
+                    return
+                asked = [p.strip() for p in re.split(r"(?<=[?.!])\s+|\n+", user_text or "") if p.strip() and question_only(p)]
+                route = self._route_for(asked[0]) if len(asked) == 1 else None
+                if route is None or route.render is None:
+                    return
+                # the model may have measured something itself. That is not proof it measured what was asked
+                # (Asp 189 against everything instead of against the ligand): the asked measurement is made anyway,
+                # and the reply is touched only when it does not hold that value
+                _call, res, payload, answer = self._run_route(route)
+                if answer is not None and self.cb.on_computed:
+                    try:
+                        self.cb.on_computed(route.tool, dict(route.args), payload)
+                    except Exception:  # noqa: BLE001
+                        pass
+            else:
+                route, payload, answer = got
+            if answer is None or questions.covers(reply, answer.must):
+                return
+            mine = 1 if got is not None else 0
+            measured = [c for c in self._tool_calls_since(start_len) if c.name in ("count_atoms", "sequence_positions", "count_atom")]
+            measured_by_command = any(re.match(r"^\s*(?:measure|distance|select|info|hbonds|contacts|clashes|angle|torsion)\b", c, re.I)
+                                      for c in self._commands_since(start_len))
+            if (len(measured) > mine or measured_by_command) and not grounding.admits_limit(reply):
+                return      # the model made a measurement of its own and stands by it: it may have read a qualifier
+                            # this route did not ("within 5 A of the zinc"). Its answer is never overwritten.
+            also_did = (bool(self._commands_since(start_len)) or got is None) and not grounding.admits_limit(reply)
+            fixed = (reply.rstrip() + "\n\n" + answer.text) if also_did else answer.text
+        except (TurnCancelled, Cancelled):
+            raise
+        except Exception:  # noqa: BLE001  a check must never break a turn
+            return
+        self.fact_corrections = getattr(self, "fact_corrections", 0) + 1
+        done = False
+        for p in target.parts:
+            if isinstance(p, TextPart):
+                p.text = "" if done else fixed
+                done = True
 
     def _require_extreme_support(self, start_len: int, user_text: str, cancel=None, usage=None) -> None:
         """'The largest distance between any two CA atoms': a maximum or minimum over every pair of a set. A reply
@@ -1593,6 +1970,26 @@ class Agent:
                         return [str(x) for x in (raw if isinstance(raw, list) else [raw])]
         return []
 
+    def _chain_names_note(self, user_text: str, state: Optional[Dict[str, Any]] = None) -> str:
+        """Request words that name some of an open structure's chains (core.chainnames), as one line; "" when none.
+        Records what was stated in self._chain_names_said so a later open in the turn adds only what is new."""
+        if not switched_on("namechains") or self.config.edition != "chimerax":
+            return ""
+        try:
+            from . import chainnames
+            if state is None:
+                state = self.executor.get_state() or {}
+            found = chainnames.named_chains(user_text, (state or {}).get("models") or [])
+        except Exception:  # noqa: BLE001
+            return ""
+        said = getattr(self, "_chain_names_said", set())
+        new = [f for f in found if (f["word"], f["model"], tuple(f["chains"])) not in said]
+        if not new:
+            return ""
+        self._chain_names_said = said | {(f["word"], f["model"], tuple(f["chains"])) for f in new}
+        self.chain_name_notes = getattr(self, "chain_name_notes", 0) + 1
+        return chainnames.render(new)
+
     def _build_context(self, user_text: str) -> str:
         state: Dict[str, Any] = {}
         try:
@@ -1649,6 +2046,9 @@ class Agent:
         named = self._named_residues(user_text)
         if named:
             found = (found + "\n" if found else "") + named
+        chain_names = self._chain_names_note(user_text, state)
+        if chain_names:
+            found = (found + "\n" if found else "") + chain_names
         colors = "\n".join(x for x in (self._coloring_note(), self._stale_key_note()) if x)
         if colors:
             found = (found + "\n" if found else "") + colors
@@ -1679,10 +2079,43 @@ class Agent:
         return "\n".join(lines)
 
     def _dispatch(self, call: ToolCall):
+        name = _TOOL_ALIASES.get(call.name, call.name)   # `sequence_position`: a near miss small models write
+        sent_as = ""
+        if (name not in _TOOL_NAMES and " " in name.strip() and self.config.guards and not switched_off("cmdtool")
+                and first_word(name) in self._known_commands()):
+            # a whole command sent as the tool's name (`alphafold match #1/A`, `open alphafold:P23280`): it is a
+            # command, so it runs as one. A bare command word with structured arguments is not rebuilt.
+            sent_as = call.name
+            name = "run_commands"
+            call = ToolCall(call.id, name, {"commands": [sent_as.strip()]})
+        elif (name not in _TOOL_NAMES and self.config.guards and not switched_off("cmdtool")
+              and name in self._known_commands() and isinstance(call.args, dict) and len(call.args) == 1):
+            # `open(file="3pxo")`: a bare command word with one plain value. Rebuilt as `open 3pxo` only when
+            # ChimeraX's parser accepts the result; anything else stays an unknown tool, as before.
+            key, val = next(iter(call.args.items()))
+            cand = ""
+            if isinstance(val, str) and val.strip() and not re.search(r"[;\n]", val) and not val.lstrip().startswith("[") \
+                    and key not in ("command", "commands") and first_word(val) != name:
+                # a positional argument (`open file=3pxo`) is written bare; any other keeps its keyword
+                # (`alphafold match=#1/A` -> `alphafold match #1/A`, never `alphafold #1/A`)
+                cand = ("%s %s" % (name, val) if key in _POSITIONAL_KEYS else "%s %s %s" % (name, key, val))
+            ok = False
+            if cand and hasattr(self.executor, "check_command"):
+                try:
+                    ok, cand = self.executor.check_command(cand)
+                except Exception:  # noqa: BLE001
+                    ok = False
+            if ok:
+                sent_as = call.name
+                name = "run_commands"
+                call = ToolCall(call.id, name, {"commands": [cand]})
         if self.cb.on_tool_start:
             self.cb.on_tool_start(call)
-        name = _TOOL_ALIASES.get(call.name, call.name)   # `sequence_position`: a near miss small models write
         args = call.args or {}
+        arg_notes: List[str] = []
+        if name != "run_commands" and self.config.guards and not switched_off("args"):
+            # how the arguments are laid out is ours to read: nulls, misplaced values, enum spelling
+            args, arg_notes = toolargs.normalise(name, args, _tool_parameters(name))
         payload: Any = None
         try:
             if name == "run_commands":
@@ -1748,12 +2181,53 @@ class Agent:
                 from .calc import calculate
                 payload = calculate(str(args.get("expression") or ""), str(args.get("convert") or ""))
                 result = ToolResult(call.id, name, json.dumps(payload, ensure_ascii=False), is_error="error" in payload)
+            elif name == "residue_groups":
+                if not switched_on("segments") or not hasattr(self.executor, "residue_groups"):
+                    raise RuntimeError("residue_groups is not available in this edition.")
+                payload = self.executor.residue_groups(str(args.get("group") or ""), str(args.get("spec") or ""),
+                                                       args.get("min_length"), args.get("max_length"),
+                                                       args.get("ordinal"), args.get("count"))
+                result = ToolResult(call.id, name, json.dumps(payload, ensure_ascii=False), is_error="error" in payload)
             elif name == "count_atoms":
                 if not hasattr(self.executor, "spec_numbers"):
                     raise RuntimeError("count_atoms is not available in this edition.")
                 _to = str(args.get("to") or "").strip()
-                payload = (self.executor.spec_numbers(str(args.get("spec") or ""), str(args.get("attribute") or ""), _to) if _to
-                           else self.executor.spec_numbers(str(args.get("spec") or ""), str(args.get("attribute") or "")))
+                _sp = re.match(r"^\s*(\S.*?)\s+to\s+(\S.*?)\s*$", str(args.get("spec") or ""))
+                if not _to and _sp:            # spec '#1/A:296@NZ to #1/A:113@OE1,OE2': the second spec written into the first
+                    args = dict(args, spec=_sp.group(1), to=_sp.group(2))
+                    _to = _sp.group(2)
+                def _numbers(sp: str, to: str) -> Dict[str, Any]:
+                    return (self.executor.spec_numbers(sp, str(args.get("attribute") or ""), to) if to
+                            else self.executor.spec_numbers(sp, str(args.get("attribute") or "")))
+
+                def _unusable(p: Dict[str, Any], to: str) -> bool:
+                    ca = p.get("closest_approach")
+                    return "error" in p or not p.get("atoms") or bool(to and isinstance(ca, dict) and ca.get("error"))
+                _spec = str(args.get("spec") or "")
+                payload = _numbers(_spec, _to)
+                if self.config.guards and not switched_off("args") and _unusable(payload, _to):
+                    # a spec ChimeraX refused or that matched nothing (`#1,protein,helix`, `spec:solvent`,
+                    # `#1/A:protein @CA`): its one canonical reading is tried, and kept only when it works
+                    c_spec = toolargs.spec_candidate(_spec) or _spec
+                    c_to = (toolargs.spec_candidate(_to) or _to) if _to else ""
+                    # a spec that parsed and matched nothing is a true zero unless the reading keeps every
+                    # constraint: an attribute test (`@@bfactor>999`) is never dropped, and a whole model never
+                    # replaces a narrower valid spec
+                    valid_zero = "error" not in payload
+                    if valid_zero and any("@@" in x or (y and re.fullmatch(r"#\d+(?:\.\d+)*", y.strip()) and y.strip() != x.strip())
+                                          for x, y in ((_spec, c_spec), (_to, c_to))):
+                        c_spec, c_to = _spec, _to
+                    if (c_spec, c_to) != (_spec, _to):
+                        second = _numbers(c_spec, c_to)
+                        # kept when it works, or when it at least parses where the original did not (then the
+                        # "nothing matches" note below is the true answer, not "not an atom spec")
+                        if not _unusable(second, c_to) or ("error" in payload and "error" not in second):
+                            payload = second
+                            payload["spec_read_as"] = ("'%s' is not a ChimeraX atom spec; it was read as '%s'"
+                                                       % (_spec if c_spec != _spec else _to, c_spec if c_spec != _spec else c_to))
+                            payload["fixups"] = ["spec_repair"]
+                            args = dict(args, spec=c_spec, **({"to": c_to} if c_to else {}))
+                            _to = c_to
                 _mm = re.search(r":([A-Za-z]{3,12})\s*$", str(args.get("spec") or ""))
                 if ("error" not in payload and not payload.get("atoms") and _mm
                         and re.fullmatch(r"[ACGUT]{3,12}", _mm.group(1).upper())):
@@ -1767,6 +2241,17 @@ class Agent:
                                        "for a motif such as CCA call sequence_positions with chain and motif.")
                 elif "error" not in payload:
                     payload["report"] = "Computed by ChimeraX. Quote these numbers; do not recount or recompute them."
+                _ca = payload.get("closest_approach") if isinstance(payload, dict) else None
+                if (_to and isinstance(_ca, dict) and "no atoms" in str(_ca.get("error", ""))) or (_to and "error" not in payload and not payload.get("atoms")):
+                    try:               # a guessed atom name (OG1 in a Glu): give the residue's real ones
+                        _fb = self.executor.distance_fallback("%s %s" % (str(args.get("spec") or "").strip(), _to)) \
+                            if hasattr(self.executor, "distance_fallback") else {}
+                    except Exception:  # noqa: BLE001
+                        _fb = {}
+                    if _fb.get("atom_names"):
+                        payload["atom_names"] = _fb["atom_names"]
+                        payload["note"] = ("A spec names an atom its residue does not have; the real atom names are in "
+                                           "`atom_names`. Call count_atoms again with the corrected spec and to.")
                 result = ToolResult(call.id, name, json.dumps(payload, ensure_ascii=False), is_error="error" in payload)
             elif name == "find_structures":
                 acc = str(args.get("accession", "")).strip().upper()
@@ -2021,6 +2506,21 @@ class Agent:
                 result = ToolResult(call.id, name, json.dumps({k: v for k, v in payload.items() if k not in ("commands", "png_b64")}, ensure_ascii=False),
                                     is_error=False)
         self._overlay_pending = ""
+        if arg_notes and isinstance(payload, dict):
+            payload["fixups"] = list(payload.get("fixups") or []) + ["args:" + name]
+            payload["arguments_read_as"] = "; ".join(arg_notes)[:400]
+            try:
+                shown = json.loads(result.content)
+            except ValueError:
+                shown = None
+            if isinstance(shown, dict):
+                shown["arguments_read_as"] = payload["arguments_read_as"]
+                result = ToolResult(call.id, name, json.dumps(shown, ensure_ascii=False), is_error=result.is_error,
+                                    image_png_b64=result.image_png_b64)
+        if sent_as:
+            if isinstance(payload, dict):
+                payload["fixups"] = list(payload.get("fixups") or []) + ["command_as_tool"]
+            result = ToolResult(call.id, sent_as, result.content, is_error=result.is_error, image_png_b64=result.image_png_b64)
         if self.cb.on_tool_result:
             self.cb.on_tool_result(call, result, payload)
         return result, payload
@@ -2042,6 +2542,68 @@ class Agent:
             commands.extend(split_commands(str(c)))
         return self.execute_commands(commands, origin="model")
 
+    def _typed_ids_note(self, batch: List[str]) -> str:
+        """core.typedids: a chain, residue number or residue name typed in the request, present in the scene, that no
+        command or tool argument of this turn has used. Said once per identifier per turn; information only."""
+        if not switched_on("typedids") or self.config.edition != "chimerax":   # off by default
+            return ""
+        from . import typedids
+        ids = [i for i in typedids.typed(getattr(self, "_turn_text", "") or "")
+               if i not in getattr(self, "_typed_said", set())]
+        if not ids:
+            return ""
+        used = [str(c) for c in batch] + list(getattr(self, "_ran_this_turn", []) or [])
+        for m in self.conversation[getattr(self, "_turn_start_len", 0):]:
+            for p in m.parts:
+                if isinstance(p, ToolCall):
+                    used.append(json.dumps(p.args) if not isinstance(p.args, str) else p.args)
+        state_cache: Dict[str, Any] = {}
+
+        def in_scene(kind: str, tok: str) -> bool:
+            if kind == "chain":
+                if "s" not in state_cache:
+                    state_cache["s"] = self.executor.get_state() or {}
+                return any(str(c.get("id")) == tok for m in (state_cache["s"].get("models") or [])
+                           for c in (m.get("all_chains") or m.get("chains") or []))
+            probe = getattr(self.executor, "spec_atoms", None)
+            if probe is None:
+                return False
+            return int((probe(":%s" % tok) or {}).get("atoms", 0) or 0) > 0
+
+        miss = typedids.missing(ids, used, in_scene)
+        if not miss:
+            return ""
+        self._typed_said = set(getattr(self, "_typed_said", set())) | set(miss)
+        self.typed_notes = getattr(self, "typed_notes", 0) + 1
+        return typedids.render(miss)
+
+    def _ran_commands_since(self, start_len: int) -> bool:
+        return any(isinstance(p, ToolCall) and p.name == "run_commands"
+                   for m in self.conversation[start_len:] if m.role == "assistant" for p in m.parts)
+
+    def _offer_commands(self, cmds: List[str]) -> None:
+        """Offer commands from an explanation with an Apply button. Only commands ChimeraX's parser accepts (after
+        the same repair a model's command gets) are offered; at most MAX_OFFERS. Nothing runs until the user clicks."""
+        check = getattr(self.executor, "check_command", None)
+        if not cmds or check is None:
+            return
+        out = list(getattr(self, "_offers", []) or [])
+        for c in cmds:
+            if len(out) >= MAX_OFFERS:
+                break
+            try:
+                ok, text = check(c)
+            except Exception:  # noqa: BLE001
+                continue
+            if ok and text not in out:
+                out.append(text)
+        new = [c for c in out if c not in (getattr(self, "_offers", []) or [])]
+        self._offers = out
+        if new:
+            self.apply_offers = getattr(self, "apply_offers", 0) + 1
+            if self.cb.on_offer:
+                self.cb.on_offer(new)
+
     def execute_commands(self, commands: List[str], origin: str = "model", preapproved: bool = False,
                          ignore_stop: bool = False) -> Dict[str, Any]:
         """The single path for running commands: rewrites, policy, repeat guard, execution, journal. `ignore_stop`:
@@ -2051,6 +2613,10 @@ class Agent:
         tags: List[str] = []
         if origin == "model" and self.config.guards and self.config.edition == "chimerax" and commands:
             commands, notes, tags = self._rewrite_batch(commands)
+            commands, wait_note = movie_wait(commands)
+            if wait_note:
+                notes.append(wait_note)
+                tags.append("movie_wait")
             if not commands and notes:
                 # every command was out of scope for this request: nothing to run is the right outcome
                 self._nothing_to_run = True
@@ -2114,8 +2680,9 @@ class Agent:
                                  "mpl_palette" if "not a ChimeraX palette" in w else "rewrite") for w in why)
             out.append(new)
         for step in (
-                self._key_for_coloring, self._show_before_style, self._surface_before_style, self._scope_guard, self._ligand_with_ions,
-                self._compact_submodels, self._unasked_atoms, self._label_cap, self._structure_targets, self._show_hidden_model):
+                self._key_for_coloring, self._show_before_style, self._cartoon_before_style, self._surface_before_style, self._scope_guard, self._ligand_with_ions,
+                self._compact_submodels, self._unasked_atoms, self._label_cap, self._structure_targets, self._show_hidden_model,
+                self._pdb_id_is_not_alphafold):
             try:
                 out, n, tag = step(out, text)
             except Exception:  # noqa: BLE001  (a correction must never break the batch)
@@ -2184,7 +2751,9 @@ class Agent:
             if named and w in ("color", "colour", "show", "hide", "style", "label", "select", "cartoon", "transparency", "size"):
                 # `color #1:63 green` after "His63 in chain B": the request's chain, not every chain's residue 63
                 parts = c.split(None, 2)
-                if len(parts) > 1 and re.match(r"^#\d+(\.\d+)*:\S+$", parts[1]) and not parts[1].lower().startswith("sel"):
+                # only residue numbers are narrowed: `#1.2:sel` is not a residue (narrowing it looped into new invalid
+                # specs)
+                if len(parts) > 1 and re.match(r"^#\d+(\.\d+)*:(?!sel\b)[\w,\-]+$", parts[1], re.I):
                     new_spec = re.sub(r"^(#\d+(?:\.\d+)*):", lambda mm: "%s/%s:" % (mm.group(1), ",".join(named)), parts[1])
                     new = " ".join([parts[0], new_spec] + parts[2:])
                     notes.append("`%s` -> `%s` (the request names chain %s; a residue number alone matches every chain)" % (c, new, "/".join(named)))
@@ -2329,6 +2898,29 @@ class Agent:
             out.append(c)
         return out, notes, "show_before_style"
 
+    _CARTOON_STYLE_RE = re.compile(r"^\s*(?:cartoon|ribbon)\s+style\s+(#\S+)", re.I)
+
+    def _cartoon_before_style(self, commands: List[str], text: str):
+        """`cartoon style #1 modeHelix tube` changes how DRAWN cartoons look; entries with many chains open without a
+        cartoon, so the style shows nothing. When the spec has no cartoon drawn and nothing earlier in the
+        batch draws one, draw it first: a cartoon style was asked for."""
+        if not hasattr(self.executor, "spec_atoms") or not switched_on("cartoonfirst"):   # off by default: the after-batch
+            # draw could re-show a cartoon the same batch had hidden
+            return commands, [], "cartoon_first"
+        out, notes = [], []
+        for c in commands:
+            m = self._CARTOON_STYLE_RE.match(c)
+            if m and not any(re.match(r"^\s*(?:cartoon|ribbon)\s+(?!style\b|hide\b|tether\b)", x, re.I) or
+                             re.match(r"^\s*(?:cartoon|ribbon)\s*$", x, re.I) for x in out):
+                chk = self.executor.spec_atoms(m.group(1)) or {}
+                if chk.get("used") and chk.get("residues") and chk.get("ribbons") == 0:
+                    add = "cartoon %s" % chk["used"]
+                    out.append(add)
+                    notes.append("added `%s` before `%s` (no cartoon was drawn there, so the style alone shows nothing)"
+                                 % (add, c.strip()))
+            out.append(c)
+        return out, notes, "cartoon_first"
+
     _SUBMODEL_CMD_RE = re.compile(r"^(\w+)\s+#(\d+)\.(\d+)((?:[/:@]\S*)?)(\s.*)?$")
     _SUBMODEL_WORDS = ("surface", "color", "colour", "show", "hide", "style", "cartoon", "transparency", "rainbow", "size")
 
@@ -2435,6 +3027,25 @@ class Agent:
         return out, notes, "label_cap"
 
     _MM_TO_RE = re.compile(r"^(matchmaker|mm|align)\s+(#\d+)(\S*)\s+(to|toAtoms)\s+(#\d+)(\S*)(.*)$", re.I)
+
+    def _pdb_id_is_not_alphafold(self, commands: List[str], text: str):
+        """`open alphafold:7kkl`, `alphafold fetch 3hku`: a PDB id (four characters, a digit first) can never be a
+        UniProt accession (six or ten), so the entry itself is what was meant."""
+        if switched_off("pdbaf") or re.search(r"\balpha\s?fold\b", text or "", re.I):
+            # the request itself asks for AlphaFold: the prediction for that entry's protein may be what is meant,
+            # so the experimental entry is not swapped in
+            return commands, [], "pdb_not_alphafold"
+        out, notes = [], []
+        for c in commands:
+            m = re.match(r"^\s*(?:open\s+alphafold:|alphafold\s+fetch\s+)([0-9][A-Za-z0-9]{3})\s*$", c, re.I)
+            if m and re.search(r"[A-Za-z]", m.group(1)):
+                new = "open %s" % m.group(1).lower()
+                notes.append("`%s` -> `%s` (%s is a PDB id, not a UniProt accession: AlphaFold models are opened by "
+                             "accession, PDB entries by id)" % (c.strip(), new, m.group(1)))
+                out.append(new)
+            else:
+                out.append(c)
+        return out, notes, "pdb_not_alphafold"
 
     def _structure_targets(self, commands: List[str], text: str):
         """`matchmaker #3/A to #2/A` where #2 is the distances (or a key, a slab, a label) model: the model counted
@@ -2673,6 +3284,12 @@ class Agent:
             if "error" in cs:
                 return cs
             out = seqtools.chain_answer(cs, start, end, motif)
+            num = out.get("as_residue_numbers")
+            if args.get("reading") == "residue_number" and isinstance(num, dict) and "letters" in num:
+                # the question route read the words: a residue number. Only that reading is returned.
+                out["positions"] = out.pop("as_residue_numbers")
+                out.pop("as_positions_counted_from_the_chain_start", None)
+                out["note_on_numbering"] = "Read as residue number %s, the structure's own numbering." % num.get("residue_numbers")
             if tr:
                 if cs.get("kind") == "protein":
                     out["transform"] = {"error": "no transform: a protein chain has no complement"}
@@ -3032,6 +3649,18 @@ class Agent:
                 if why:
                     blocked = (idx, {"error": why, "recipe": True})
                     break
+            if w == "view" and origin == "model" and self.config.guards and not switched_off("args") \
+                    and hasattr(self.executor, "view_axis"):
+                as_tool = view_word_as_tool(c, self._turn_text)
+                if as_tool and hasattr(self.executor, "named_views"):
+                    try:      # `view side` restores a view the user saved under that name: left to ChimeraX
+                        if (c.split()[1:2] or [""])[0].lower() in {str(v).lower() for v in self.executor.named_views()}:
+                            as_tool = None
+                    except Exception:  # noqa: BLE001
+                        pass
+                if as_tool:
+                    dispatch = (idx, as_tool[0], as_tool[1])
+                    break
             if w in _TOOL_NAMES:
                 parsed = parse_tool_line(c) if (origin == "model" and self.config.guards) else None
                 if parsed:
@@ -3072,9 +3701,10 @@ class Agent:
             commands, open_notes = self._drop_duplicate_opens(commands)
             if not commands:
                 return {"ok": True, "results": [], "note": " ".join(open_notes)}
-        if self.config.edition == "chimerax":
+        literal = origin == "apply"   # an Apply button runs exactly the command it shows
+        if self.config.edition == "chimerax" and not literal:
             commands = self._one_legend(commands)
-        if self.config.readable_labels and self.config.edition == "chimerax" and any(_DISTANCE_RE.match(c) for c in commands):
+        if self.config.readable_labels and self.config.edition == "chimerax" and not literal and any(_DISTANCE_RE.match(c) for c in commands):
             # ChimeraX draws distances and their labels yellow, unreadable on the white background of
             # every publication view; restyle them to contrast with the current background
             try:
@@ -3091,7 +3721,7 @@ class Agent:
             commands = styled
 
         label_notes = []
-        if self.config.readable_labels and self.config.edition == "chimerax":
+        if self.config.readable_labels and self.config.edition == "chimerax" and not literal:
             from .labels import style_label_command, label_spec
             styled = []
             for c in commands:
@@ -3167,6 +3797,28 @@ class Agent:
         if not all(reads_only(c) for c in commands):
             self._ensure_checkpoint()
         results = self._run_executor_commands(commands, ignore_stop)
+        if origin == "model" and self.config.guards and not switched_off("sym1"):
+            more = self._build_the_one_assembly(commands, results)
+            if more and needs_confirmation(more, self.config.autonomy):
+                # ask mode: the build is a change of its own and is confirmed like one
+                more = self._confirm(more, ["builds the one assembly the entry defines"] * len(more)) or []
+            if more:
+                commands = commands + more
+                results = results + self._run_executor_commands(more, ignore_stop)
+        if origin == "model" and self.config.guards and switched_on("cartoonfirst") and hasattr(self.executor, "spec_atoms"):
+            # a cartoon style ran on a spec with no cartoon drawn (a structure opened in the same batch: entries with
+            # many chains open without ribbons), so it showed nothing: draw the cartoon now
+            more = []
+            for c, r in zip(commands, results):
+                m = self._CARTOON_STYLE_RE.match(c)
+                if m and r.get("ok"):
+                    chk = self.executor.spec_atoms(m.group(1)) or {}
+                    if chk.get("used") and chk.get("residues") and chk.get("ribbons") == 0 and "cartoon %s" % chk["used"] not in more:
+                        more.append("cartoon %s" % chk["used"])
+            if more:
+                self.cartoon_draws = getattr(self, "cartoon_draws", 0) + 1
+                commands = commands + more
+                results = results + self._run_executor_commands(more, ignore_stop)
         self._windows_this_turn = list(getattr(self, "_windows_this_turn", [])) + [
             t for t in (getattr(self.executor, "last_new_tools", None) or []) if t not in _HARMLESS_TOOLS]
         bad = next((i for i, r in enumerate(results) if not r.get("ok") and str(r.get("command", "")).startswith("2dlabels change pellaeon_title ")), None)
@@ -3188,6 +3840,22 @@ class Agent:
                 self._failed_opens = set(getattr(self, "_failed_opens", set())) | {mo.group(1).lower()}
         ok = all(r.get("ok") for r in results) and len(results) == len(commands)
         out: Dict[str, Any] = {"ok": ok, "results": results}
+        if any(first_word(str(r.get("command", ""))) == "open" and r.get("ok") for r in results):
+            # a structure opened in this turn: its chain names against the request (`open 7kkl`, then "the nanobodies")
+            names_line = self._chain_names_note(getattr(self, "_turn_text", "") or "")
+            if names_line:
+                out["chain_names"] = names_line
+        if origin == "model":
+            typed_line = self._typed_ids_note(commands)
+            if typed_line:
+                out["typed_missing"] = typed_line
+        repaired = [r for r in results if r.get("repaired_from") and r.get("ok")]   # a repair that then failed teaches nothing
+        if repaired:
+            out["fixups"] = list(out.get("fixups") or []) + ["parse_repair:" + str(r.get("repair_kind")) for r in repaired]
+            out["repaired"] = ["ChimeraX refused `%s` (%s); Pellaeon ran `%s` instead, the only reading of your words that "
+                               "parses. Write it that way from now on." % (r["repaired_from"], str(r.get("refused_with", ""))[:120],
+                                                                           r.get("command"))
+                               for r in repaired]
         cancel = getattr(self, "_cancel", None)
         if cancel is not None and cancel.is_set() and len(results) < len(commands) and all(r.get("ok") for r in results):
             # Stop was pressed while a command ran: it finished, the rest did not start
@@ -3227,6 +3895,28 @@ class Agent:
                     if usage:
                         out["usage_of_%s" % word] = usage[:1500]
                 tip = suggest(failed[0].get("command", ""), failed[0].get("error", "")) if self.config.edition == "chimerax" else None
+                _dm = re.match(r"^\s*dist(?:ance)?\s+(.+)$", str(failed[0].get("command", "")), re.I)
+                if _dm and re.search(r"\bgot \d+ atoms\b", str(failed[0].get("error", ""))) and hasattr(self.executor, "distance_fallback"):
+                    try:
+                        fb = self.executor.distance_fallback(_dm.group(1))
+                    except Exception:  # noqa: BLE001
+                        fb = {}
+                    # only a request for a closest/nearest/shortest distance gets the closest approach in place of
+                    # the refused command; "distance #1:5@CA #1:25@CA" on a 4-chain model wants one chain, not the
+                    # nearest pair across chains
+                    if fb.get("closest_approach") and not re.search(
+                            r"\b(closest|nearest|shortest|smallest|minim\w*|how close|closer|closest approach)\b", getattr(self, "_turn_text", "") or "", re.I):
+                        fb = {}
+                    if fb.get("closest_approach"):
+                        out["closest_approach"] = fb["closest_approach"]
+                        out["closest_approach"]["report"] = (
+                            "distance takes exactly two atoms, so Pellaeon computed the closest approach between the two "
+                            "specs instead (every atom pair). If that is what was asked, quote it; do not measure pairs yourself.")
+                        tip = None
+                    elif fb.get("atom_names"):
+                        out["atom_names"] = fb["atom_names"]
+                        tip = ("A spec named an atom that residue does not have; its real atom names are in `atom_names`. "
+                               "For the closest distance to a group of them call count_atoms with spec and to. " + (tip or "")).strip()
                 bad_attr = re.search(r"::?([A-Za-z_][A-Za-z0-9_]*)\s*[<>=]", failed[0].get("command", ""))
                 if self.layers and bad_attr and bad_attr.group(1) not in {l.get("attr") for l in self.layers}:
                     tip = ((tip + " ") if tip else "") + "Table values are residue ATTRIBUTES, selected with two colons and the attribute name: " + \
@@ -3249,6 +3939,9 @@ class Agent:
                 out["hint"] = ("Run a corrected command now (follow the suggestion if there is one, else the usage). "
                                "Do not explain the fix in words without running it. If the option you wanted does not "
                                "exist, call search_docs for the task and use a different approach; do not invent options.")
+                if out.get("closest_approach"):
+                    out["hint"] = ("Pellaeon computed the closest approach between the two specs (`closest_approach`). If the "
+                                   "user asked for a closest or shortest distance, answer with it now; run nothing more for it.")
             remaining = commands[len(results):]
             if remaining:
                 out["not_run"] = remaining
@@ -4312,6 +5005,8 @@ class Agent:
         self.conversation.append(Message.user(COMMANDS_ONLY, context))
         reply, u = self._stream([], cancel, on_delta=None)
         usage.add(u)
+        if reply.meta.get("truncated"):
+            return False          # cut off at the token cap: a partial batch is never run
         cmds = parse_command_lines(reply.text(), self._known_commands())
         if not cmds:
             self.conversation.append(reply)

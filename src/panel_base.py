@@ -472,7 +472,11 @@ class PanelBase:
         c["event"].set()
         self.push({"type": "confirm_done", "confirm_id": cid, "decision": decision})
 
-    def _act_rerun(self, params, payload):
+    def _act_apply(self, params, payload):
+        """An Apply button under an answer: the offered command, run exactly as shown (origin "apply")."""
+        return self._act_rerun(params, payload, origin="apply")
+
+    def _act_rerun(self, params, payload, origin="rerun"):
         cmds = payload if isinstance(payload, list) else [params.get("command", "")]
         cmds = [c for c in cmds if c and c.strip()]
         if not cmds or self._busy_guard():
@@ -483,10 +487,21 @@ class PanelBase:
             except Exception as e:  # noqa: BLE001
                 return self.push({"type": "toast", "kind": "error", "text": "Could not start: %s" % e})
 
+        # claimed here, on the UI thread, so a second click or a new request cannot share this one's restore point
+        self._busy = True
+        self.push({"type": "busy", "busy": True})
+
         def work():
             # same policy, confirmation and journal as a model's batch, and a restore point of its own
             label = cmds[0] if len(cmds) == 1 else "%d commands run again" % len(cmds)
-            out = self.agent.run_direct(label, lambda: self.agent.execute_commands(cmds, origin="rerun"))
+            out = {}
+            try:
+                out = self.agent.run_direct(label, lambda: self.agent.execute_commands(cmds, origin=origin)) or {}
+            except Exception as e:  # noqa: BLE001
+                out = {"error": str(e)}
+            finally:
+                self._busy = False
+                self.push_ts({"type": "busy", "busy": False})
             self.push_ts({"type": "rerun_result", "results": out.get("results", []), "skipped": bool(out.get("skipped")),
                           "error": out.get("error", "")})
             self.call_soon(lambda: self.push({"type": "state", "state": self._safe_state()}))
@@ -863,7 +878,8 @@ class PanelBase:
             cfg.compact_after_tokens = max(8000, int(options.get("num_ctx", 32768) * 0.55))
         cb = Callbacks(on_text_delta=self._on_delta, on_tool_start=self._on_tool_start,
                        on_tool_result=self._on_tool_result, on_computed=self._on_computed, on_confirm=self._on_confirm,
-                       on_ask_user=self._on_ask_user, on_status=self._on_status, on_recovery=self._on_recovery)
+                       on_ask_user=self._on_ask_user, on_status=self._on_status, on_recovery=self._on_recovery,
+                       on_offer=self._on_offer)
         cfg.learn_fixes = bool(getattr(s, "learn_fixes", True))
         agent = Agent(provider, self.executor, config=cfg, callbacks=cb,
                       directory=directory, gotchas=gotchas, recipes=recipes, learned=self.learned)
@@ -1135,6 +1151,10 @@ class PanelBase:
     def _on_ask_user(self, question: str, options: List[str]):
         self._end_segment()
         self.push_ts({"type": "question", "id": "t%d" % self._turn_id, "question": question, "options": options})
+
+    def _on_offer(self, commands: List[str]):
+        """Commands from an explanation, checked to parse: shown with Apply buttons; they run only when clicked."""
+        self.push_ts({"type": "offer", "id": "t%d" % self._turn_id, "commands": list(commands)[:3]})
 
     def _on_status(self, text: str):
         self.push_ts({"type": "status", "text": text})
@@ -1495,6 +1515,8 @@ def _summarize_tool(call, result, payload, stopped: bool = False) -> str:
         return "Counted %s" % (a.get("spec") or "atoms")
     if name == "sequence_positions":
         return ("Read the sequence of %s" % a["chain"]) if a.get("chain") else "Read the typed sequence"
+    if name == "residue_groups":
+        return "Found the %s residues of %s" % (a.get("group") or "grouped", a.get("spec") or "the open models")
     if name == "calculate":
         return "Calculated %s" % str(a.get("expression") or "")[:60]
     if name == "search_pdb":

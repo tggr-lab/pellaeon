@@ -147,3 +147,24 @@ def split_joined(commands):
             continue
         out.extend(split_on_semicolons(cmd) or [cmd])
     return out
+
+
+def commands_in_explanation(text: str, known: Optional[Iterable[str]] = None) -> List[str]:
+    """Commands shown in an explanation: lines of fenced code blocks and inline `code` spans that read as ChimeraX
+    commands. Placeholders (`<file>`, `...`) are left out. Pellaeon offers these with an Apply button; it does not
+    run them."""
+    kn = set(KNOWN_COMMANDS) | set(known or [])
+    cands: List[str] = []
+    for block in re.findall(r"```[a-zA-Z]*\n(.*?)```", text or "", re.S):
+        for l in block.splitlines():
+            cands.extend(split_commands(_clean_line(l)))
+    rest = re.sub(r"```.*?```", " ", text or "", flags=re.S)
+    for span in re.findall(r"`([^`\n]{2,200})`", rest):
+        cands.extend(split_commands(span))
+    out: List[str] = []
+    for c in (x.strip() for x in cands):
+        if not c or "<" in c or "..." in c or "\u2026" in c or not c[0].islower():
+            continue
+        if _valid(c, kn) and len(c.split()) >= 2 and c not in out:
+            out.append(c)
+    return out

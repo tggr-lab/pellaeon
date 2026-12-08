@@ -47,9 +47,16 @@ _RULES: List[Tuple[str, Optional[str], str]] = [
      "Do not intersect the two sets with &; use restrict: contacts #1/A restrict #1/C distance 4 reveal true"),
     (r"^color\s+~sel\b", None,
      "color does not accept ~sel. Color everything first, then the selection: color #1 white ; color sel blue"),
+    # "got 1 atoms": an atom name that residue does not have (Glu has no OG1); a weak model guessed names and gave up
+    (r"^distance\b", r"\bgot [01] atoms?\b",
+     "One side matched no atom: that residue has no atom of that name. Side-chain oxygens: Glu OE1 OE2, Asp OD1 OD2, "
+     "Gln OE1, Asn OD1, Ser OG, Thr OG1, Tyr OH; nitrogens: Lys NZ, Arg NE NH1 NH2, His ND1 NE2. For the closest "
+     "distance between an atom and a group (or two groups), do not measure pairs one by one: call count_atoms with "
+     "spec and to, e.g. spec '#1/A:296@NZ', to '#1/A:113@OE1,OE2' (field closest_approach)."),
     (r"^distance\b", r"four atoms|atoms|exactly two|more than",
-     "Each residue number matched several atoms (the model has several chains). Name the chain and the atom: "
-     "distance #1/A:10@CA #1/A:20@CA"),
+     "distance takes exactly two atoms. If a residue number matched several atoms (several chains), name the chain "
+     "and the atom: distance #1/A:10@CA #1/A:20@CA. If you meant the closest distance between an atom and a group "
+     "(or two groups), call count_atoms with spec and to, e.g. spec '#1/A:296@NZ', to '#1/A:113@OE1,OE2'."),
     (r"^(show|hide)\b.*\bwater\b", None, "Use the built-in specifier: hide solvent  (or :HOH)"),
     (r"^set\s+bg_color\b", None, "The option is camelCase: set bgColor white"),
     (r"^(select|sel)\s+(?!add\b|subtract\b|intersect\b|clear\b|up\b|down\b).*\s(add|subtract)\s*$", None,
@@ -65,6 +72,10 @@ _RULES: List[Tuple[str, Optional[str], str]] = [
     (r"^open\b", r"404|not found|failed", "That identifier does not exist. Use resolve_protein for gene/protein names, or a real 4-character PDB id."),
     (r"^(surface|surf)\b.*\bcolor\b", None, "Make the surface first, then color it: surface #1 ; color #1 red target s"),
     (r"^view\s+(reset|all|everything)\b", None, "Use: view   (no arguments) to see everything"),
+    # a weak model typed `view side` / `view #4 & side` and gave up
+    (r"^view\b.*\b(side|upright|vertical|top|from)\b", None,
+     "view has no side or top option. Call the view_axis tool: axis='upright' (from the side, long axis vertical, "
+     "helices standing up), 'side' (long axis horizontal) or 'short' (top view)."),
     (r"^(measure|calc|calculate)\s+distance\b", None, "Use: distance #1/A:10@CA #1/A:20@CA"),
     (r"^(measure|calc|calculate)\s+angle\b", None, "Use: angle #1/A:10@CA #1/A:11@CA #1/A:12@CA"),
     (r"^(hbond|hbonds|hydrogenbonds)\b", r"unknown command|expected",

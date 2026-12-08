@@ -322,6 +322,134 @@ def _annotation_text(ann) -> str:
     return str(name) if name else ""
 
 
+# first words of commands a repair never touches: they write files, delete or close things, or open windows
+_NO_REPAIR_WORDS = {"delete", "close", "save", "marker", "markers", "sequence", "ui", "tool", "open", "toolshed", "alias",
+                    "runscript", "cd", "shell", "remotecontrol", "python", "pyscript", "exit", "quit", "stop", "combine",
+                    "split", "changechains", "renumber", "swapaa", "swapna", "addh", "delete", "movie", "snapshot", "log"}
+
+
+_ENTRY_NAMES_CACHE: Dict[Tuple[int, int, str], Dict[str, List[str]]] = {}
+
+
+def _chain_entry_names(m) -> Dict[str, List[str]]:
+    """chain id -> UniProt entry names (HBB_HUMAN) from the file's reference tables; {} when there are none."""
+    key = (id(m), int(getattr(m, "num_chains", 0) or 0), str(getattr(m, "name", "")))
+    if key in _ENTRY_NAMES_CACHE:
+        return _ENTRY_NAMES_CACHE[key]
+    out: Dict[str, List[str]] = {}
+    try:
+        from chimerax.atomic import uniprot_ids
+        for e in uniprot_ids(m):
+            name = (getattr(e, "uniprot_name", "") or "").upper()
+            ch = getattr(e, "chain_id", None)
+            if name and ch and name not in out.setdefault(ch, []):
+                out[ch].append(name)
+    except Exception:  # noqa: BLE001
+        out = {}
+    if len(_ENTRY_NAMES_CACHE) > 200:
+        _ENTRY_NAMES_CACHE.clear()
+    _ENTRY_NAMES_CACHE[key] = out
+    return out
+
+
+_DISPLAY_FAMILIES = {"color", "colour", "cartoon", "surface", "show", "hide", "style", "transparency", "size", "label",
+                     "lighting", "graphics", "ribbon", "rainbow"}
+
+
+def strict_parse(session, t: str, command_name: str = "") -> bool:
+    """ChimeraX's parser accepts the whole line as one command: no parser crash counts as a parse, and no spec is
+    read as plain text (`color byattribute #1/B:1-10` reads the spec as the attribute name). Nothing is executed."""
+    from chimerax.core.commands import cli
+    c2 = cli.Command(session)
+    c2._reset()
+    c2.current_text = t
+    try:
+        c2._find_command_name(True)
+        if c2._error or not c2._ci:
+            return False
+        new_name = " ".join(str(c2.command_name or "").split()).lower()
+        if command_name and new_name != " ".join(command_name.split()).lower() \
+                and new_name.split()[0] not in _DISPLAY_FAMILIES:
+            # a repair changes which command runs only within display commands (`cartoon #1 hide` -> `cartoon hide #1`,
+            # `color #1 bfactor` -> `color bfactor #1`); never elsewhere (`coordset #1 slider` opens a window)
+            return False
+        prev = c2._process_positional_arguments()
+        if c2._error:
+            return False
+        c2._process_keyword_arguments(True, prev)
+        if c2._error or c2.current_text[c2.amount_parsed:].strip():
+            return False
+        if any(kw not in c2._kw_args for kw in c2._ci._required_arguments):
+            return False
+        if not all(cond.check(c2._kw_args) for cond in c2._ci._postconditions):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    # a keyword value that is a spec read as text; an empty value (`open`'s rest_of_line) is not one
+    return not any(isinstance(v, str) and v[:1] and v[:1] in "#/:@~" for v in c2._kw_args.values())
+
+
+def _list_items_match(session, tok: str) -> bool:
+    """A residue list under a chain that a repair wrote (`#3/A:296,113,RET`): every item matches atoms under that
+    chain. Tokens without a chain or with atom names are not checked."""
+    m = re.match(r"^(.*/[^:]*):([^@]+)$", tok)
+    if not m or "," not in m.group(2):
+        return True
+    from chimerax.core.commands import AtomSpecArg
+    for item in m.group(2).split(","):
+        try:
+            spec, _, _ = AtomSpecArg.parse(m.group(1) + ":" + item, session)
+            if not len(spec.evaluate(session).atoms):
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+    return True
+
+
+def repair_command(session, text: str) -> "Optional[Tuple[str, str]]":
+    """(repaired text, kind) for a command the parser refused, when exactly one small edit that keeps the model's
+    words parses (core.cmdrepair); None otherwise. Nothing is executed."""
+    from chimerax.core.commands import cli
+    from .core.cmdrepair import repair
+    c = cli.Command(session)
+    c._reset()
+    c.current_text = text
+    try:
+        c._find_command_name(True)
+    except Exception:  # noqa: BLE001
+        return None
+    ci = c._ci
+    name = c.command_name or ""
+
+    def enum_owners(word: str) -> List[str]:
+        if ci is None:
+            return []
+        low = word.lower()
+        owners = []
+        for k, ann in list(ci._keyword.items()):
+            anns = list(ann.annotations) if isinstance(ann, cli.Or) else [ann]
+            if any(isinstance(a, cli.EnumOf) and low in [str(i).lower() for i in a.ids] for a in anns):
+                owners.append(cli.user_kw(k))
+        return owners
+
+    if (name.split() or [""])[0].lower() in _NO_REPAIR_WORDS:
+        return None                      # commands that change files, models or windows are never rewritten
+
+    def strict_parses(t: str) -> bool:
+        if not strict_parse(session, t, name):
+            return False
+        if not all(_list_items_match(session, tok) for tok in set(t.split()) - set(text.split())):
+            return False     # `#1/A:100,200,:LIG` -> `/A:...,LIG` must not drop a LIG that is in another chain
+        try:   # the repair must not change what the undo check decides (`marker #1 delete` -> `marker delete #1`)
+            from .undo import needs_session
+            return bool(needs_session(session, t)) == bool(needs_session(session, text))
+        except Exception:  # noqa: BLE001
+            return False
+
+    keywords = {cli.user_kw(k) for k in ci._keyword} if ci is not None else set()
+    return repair(text, strict_parses, enum_owners, command_words=len(name.split()) if name else 1, keywords=keywords)
+
+
 def _parse_hint(c, err: str) -> str:
     from chimerax.core.commands import cli
     ci = c._ci
@@ -642,6 +770,19 @@ class ChimeraXExecutor:
                              "help opens the documentation browser; ask for a command's usage instead."]
             return
         perr, phint = parse_error_and_hint(self.session, cmd)
+        if perr and "repair" not in {x.strip() for x in os.environ.get("PELLAEON_OFF", "").split(",")}:
+            try:
+                fixed = repair_command(self.session, cmd)
+            except Exception:  # noqa: BLE001  (a repair must never cost the refusal message)
+                fixed = None
+            if fixed:
+                # the parser refused the model's line; exactly one edit that keeps its words parses: run that one
+                entry["repaired_from"] = cmd
+                entry["repair_kind"] = fixed[1]
+                entry["refused_with"] = perr
+                cmd = fixed[0]
+                entry["command"] = cmd
+                perr, phint = "", ""
         if perr:
             entry["error"] = perr
             if phint:
@@ -869,6 +1010,31 @@ class ChimeraXExecutor:
         from .analysis import label_layout
         return _run_on_main_thread(self.session, lambda: label_layout(self.session))
 
+    def distance_fallback(self, args: str) -> Dict[str, Any]:
+        from .analysis import distance_fallback
+        return _run_on_main_thread(self.session, lambda: distance_fallback(self.session, args))
+
+    def named_views(self) -> List[str]:
+        """Names of views saved with `view name` in this session (read-only)."""
+        def work():
+            try:
+                from chimerax.std_commands.view import _named_views
+                return sorted(_named_views(self.session).views.keys())
+            except Exception:  # noqa: BLE001
+                return []
+        return _run_on_main_thread(self.session, work)
+
+    def check_command(self, text: str) -> "Tuple[bool, str]":
+        """(True, command) when ChimeraX's parser accepts it, (True, repaired) when the one-edit repair does,
+        else (False, error). Nothing runs."""
+        def work():
+            if strict_parse(self.session, text):
+                return True, text
+            from .core.agent import switched_off
+            fixed = None if switched_off("repair") else repair_command(self.session, text)
+            return (True, fixed[0]) if fixed else (False, parse_error(self.session, text) or "not a complete command")
+        return _run_on_main_thread(self.session, work)
+
     def spec_atoms(self, text: str) -> Dict[str, Any]:
         from .analysis import spec_atoms
         return _run_on_main_thread(self.session, lambda: spec_atoms(self.session, text))
@@ -943,6 +1109,12 @@ class ChimeraXExecutor:
     def chain_sequence(self, spec: str) -> Dict[str, Any]:
         from .analysis import chain_sequence
         return _run_on_main_thread(self.session, lambda: chain_sequence(self.session, spec))
+
+    def residue_groups(self, group: str, spec: str = "", min_length: Any = None, max_length: Any = None,
+                       ordinal: Any = None, count: Any = None) -> Dict[str, Any]:
+        from .analysis import residue_groups
+        return _run_on_main_thread(self.session, lambda: residue_groups(self.session, group, spec, min_length, max_length,
+                                                                        ordinal, count))
 
     def spec_numbers(self, spec: str, attribute: str = "", to: str = "") -> Dict[str, Any]:
         from .analysis import spec_numbers
@@ -1041,6 +1213,12 @@ class ChimeraXExecutor:
                     if "alphafold" in (m.name or "").lower():
                         entry["note"] = "AlphaFold model, colored by pLDDT confidence when opened: dark blue very high, light blue confident, yellow low, orange very low"
                     entry["num_atoms"] = int(m.num_atoms)
+                    try:   # a morph or trajectory: a weak model played `coordset #3` when the morph was #4 and gave up
+                        if int(m.num_coordsets) > 1:
+                            entry["frames"] = int(m.num_coordsets)
+                            entry["play"] = "coordset #%s 1,%d" % (m.id_string, int(m.num_coordsets))
+                    except Exception:  # noqa: BLE001
+                        pass
                     meta = _entry_metadata(m)
                     if meta:
                         entry["entry"] = meta
@@ -1071,6 +1249,7 @@ class ChimeraXExecutor:
                     except Exception:  # noqa: BLE001
                         pass
                     chains = []
+                    entry_names = _chain_entry_names(m)
                     for c in m.chains:
                         try:
                             res = c.existing_residues
@@ -1085,7 +1264,15 @@ class ChimeraXExecutor:
                         chains.append({"id": c.chain_id, "range": rng, "missing": max(0, missing),
                                        "residues": int(sum(1 for r in res if r.polymer_type != 0)),
                                        "description": (c.description or "")[:40] if getattr(c, "description", None) else ""})
+                        # not shown in the state text; read by core.chainnames (request words -> chains)
+                        if len(getattr(c, "description", None) or "") > 40:
+                            chains[-1]["description_full"] = c.description
+                        if entry_names.get(c.chain_id):
+                            chains[-1]["entry_names"] = entry_names[c.chain_id]
+                        chains[-1]["polymer"] = int(getattr(c, "polymer_type", 0) or 0)   # 1 protein, 2 nucleic
                     entry["chains"] = chains[:26]
+                    if len(chains) > 26:
+                        entry["all_chains"] = chains   # not shown in the state text; core.chainnames reads every chain
                     entry["n_chains"] = len(chains)
                     try:
                         ligs = m.atoms.filter(m.atoms.structure_categories == "ligand")

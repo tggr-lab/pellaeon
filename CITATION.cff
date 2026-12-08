@@ -7,8 +7,8 @@ authors:
     family-names: Amir
     orcid: "https://orcid.org/0000-0002-4900-6345"
     affiliation: "Translational Genetics and Genomics Research Laboratory (TGGR), Tel Aviv Sourasky Medical Center; Gray Faculty of Medical and Health Sciences, Tel Aviv University"
-version: 0.3.0
-date-released: "2026-12-06"
+version: 0.3.1
+date-released: "2026-12-08"
 doi: 10.5281/zenodo.23395411
 identifiers:
   - type: doi

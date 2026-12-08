@@ -462,6 +462,9 @@ def chain_answer(cs: Dict[str, object], start: Optional[int] = None, end: Option
         starts = find_motif(seq, motif)
         out["motif"] = {"motif": re.sub(r"[^A-Za-z]", "", motif).upper(), "found": len(starts),
                         "starts_at_residue_number": [number_at(i - 1) for i in starts],
+                        # the whole stretch, so the reply can say "302 to 306" without counting
+                        "residue_numbers": ["%s-%s" % (number_at(i - 1), number_at(i - 2 + len(re.sub(r"[^A-Za-z]", "", motif))))
+                                            for i in starts],
                         "starts_at_position_in_chain": starts}
     for k in list(out):
         if isinstance(out[k], dict) and len(str(out[k].get("letters") or "")) >= 8:

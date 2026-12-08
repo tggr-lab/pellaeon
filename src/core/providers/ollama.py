@@ -1,6 +1,7 @@
 """Ollama adapter (local models) using the native /api/chat endpoint."""
 from __future__ import annotations
 
+import os
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -76,6 +77,10 @@ class OllamaProvider(Provider):
             },
             "keep_alive": self.options.get("keep_alive", "10m"),
         }
+        # a cap per reply, so a small model caught in a repetition loop stops instead of holding the GPU for
+        # many minutes. 8192 by default, thinking included; a configured num_predict is used as given.
+        if "tokencap" not in os.environ.get("PELLAEON_OFF", "") or self.options.get("num_predict") is not None:
+            body["options"]["num_predict"] = int(self.options.get("num_predict", 8192))
         if self.options.get("seed") is not None:   # a fixed seed makes repeated requests reproducible
             body["options"]["seed"] = int(self.options["seed"])
         if tools:
@@ -86,6 +91,7 @@ class OllamaProvider(Provider):
         thinking_parts: List[str] = []
         calls: List[ToolCall] = []
         usage = Usage()
+        truncated = False
         try:
             for chunk in iter_ndjson(stream_lines("POST", self.base_url + "/api/chat", body=body,
                                                   timeout=self.timeout, cancel=cancel)):
@@ -108,6 +114,7 @@ class OllamaProvider(Provider):
                 if chunk.get("done"):
                     usage = Usage(int(chunk.get("prompt_eval_count", 0) or 0),
                                   int(chunk.get("eval_count", 0) or 0))
+                    truncated = chunk.get("done_reason") == "length"
         except HttpError as e:
             if e.status == 404:
                 raise ProviderError("Ollama: model '%s' not found. Pull it first (Settings > Pull model)." % self.model)
@@ -119,7 +126,10 @@ class OllamaProvider(Provider):
         if text:
             parts.append(TextPart(text))
         parts.extend(calls)
-        return Message("assistant", parts), usage
+        msg = Message("assistant", parts)
+        if truncated:
+            msg.meta["truncated"] = True   # cut at num_predict: its text must not be run as commands
+        return msg, usage
 
     def list_models(self) -> List[str]:
         try:

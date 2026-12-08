@@ -332,11 +332,12 @@ VIEW_AXIS = ToolSpec(
     "view_axis",
     "Look straight down a principal axis of an assembly. axis='short' (default) looks down the axis of least extent: "
     "the symmetry axis of a ring, disc, hexagonal bilayer or capsid face ('look down the sixfold axis', 'top view'); "
-    "'long' looks along a rod or filament end-on; 'side' shows a rod broadside with its axis horizontal. Use it whenever "
-    "the user asks for a view along a symmetry axis; plain `view` cannot do that.",
+    "'long' looks along a rod or filament end-on; 'side' shows a rod broadside with its axis horizontal; 'upright' is the same side view with the "
+    "long axis vertical ('from the side with the helices standing upright', a membrane receptor's helix bundle). Use it "
+    "whenever the user asks for a view along an axis or from the side; plain `view` cannot do that.",
     {"type": "object", "properties": {
         "model": {"type": "string", "description": "model or atom spec to orient on, e.g. '#2' (default: everything shown)"},
-        "axis": {"type": "string", "enum": ["short", "long", "side"], "description": "which principal axis to look along"}}},
+        "axis": {"type": "string", "enum": ["short", "long", "side", "upright"], "description": "which principal axis to look along"}}},
 )
 
 GPCR_STATES = ToolSpec(
@@ -479,6 +480,24 @@ SEQUENCE_POSITIONS = ToolSpec(
      "required": []},
 )
 
+# Off unless PELLAEON_ON=segments (agent.switched_on): a new tool changes the prompt for small models, so it is
+# measured on its own first. Not in ALL_TOOLS or SHORT_DESCRIPTIONS while it is behind the switch.
+RESIDUE_GROUPS = ToolSpec(
+    "residue_groups",
+    "Exact ChimeraX specs for residue groups, computed from the open structure: helix, strand or coil (loop) segments, "
+    "filtered by length and ordinal per chain, or each chain's first/last residues. Use it for 'loops longer than 10', "
+    "'the second helix', 'first and last residue'; never guess residue ranges. Put the returned spec in your command.",
+    {"type": "object", "properties": {
+        "group": {"type": "string", "enum": ["helix", "strand", "coil", "first", "last", "ends"],
+                  "description": "coil = loops; ends = first and last"},
+        "spec": {"type": "string", "description": "model or chains, like '#1' or '#1/A' (default: every open model)"},
+        "min_length": {"type": "integer", "description": "at least this many residues ('longer than 10' is 11)"},
+        "max_length": {"type": "integer", "description": "at most this many residues"},
+        "ordinal": {"type": "integer", "description": "1 first, 2 second, -1 last (default: every)"},
+        "count": {"type": "integer", "description": "residues at each end, for first/last/ends (default 1)"}},
+     "required": ["group"]},
+)
+
 ALL_TOOLS = [RUN_COMMANDS, COMPARE, COMPARE_CONTACTS, ANNOTATE, FETCH_ANNOTATION, TABLE_OVERLAY, TIDY_LABELS, EXPLAIN_RESIDUE, SAVE_FIGURE, MAP_NUMBERING, APPLY_FIGURE_STYLE, GET_STATE, COMMAND_USAGE, SEARCH_DOCS, RESOLVE_PROTEIN,
              PROTEIN_FEATURES, ASK_USER, RUN_PYTHON, LOOK_AT_VIEW, SEQUENCE_IDENTITY, CLOSE_WINDOWS, MEMBRANE_VIEW, GPCR_STATES, VIEW_AXIS, UNDO_LAST_REQUEST,
              MUTATION_EFFECT, FIND_STRUCTURES, SEQUENCE_POSITIONS, COUNT_ATOMS, SEARCH_PDB, CALCULATE, SNOW]
@@ -548,8 +567,9 @@ SHORT_DESCRIPTIONS = {
                      "from the side with the EXTRACELLULAR side up and draws the two membrane boundaries. For 'extracellular on "
                      "top', 'in the membrane', 'membrane view'; the model needs a PDB id (its own or a homologue's via pdb).",
     "view_axis": "Look straight down a principal axis of an assembly: axis='short' (default) is the symmetry axis of a ring, disc, "
-                 "bilayer or capsid face ('down the sixfold axis', 'top view'), 'long' a rod end-on, 'side' a rod broadside. Use "
-                 "it for any view along a symmetry axis; plain `view` cannot.",
+                 "bilayer or capsid face ('down the sixfold axis', 'top view'), 'long' a rod end-on, 'side' a rod broadside, 'upright' "
+                 "a side view with the long axis vertical (helices standing up). Use it for any view along an axis or from the "
+                 "side; plain `view` cannot.",
     "gpcr_states": "GPCRdb for a G-protein-coupled receptor: its experimental structures (activation state, ligand, method, "
                    "resolution) and optionally its AlphaFold-Multistate models, open_states=['inactive','active'] opening both "
                    "superposed for a morph. For 'active and inactive', 'what structures exist for this receptor', 'animate the "
@@ -571,7 +591,9 @@ SHORT_DESCRIPTIONS = {
     "calculate": "Arithmetic on numbers you already have (sum, mean, ratio, percent, min, max, unit change). Use it for every "
                  "calculation; never compute in your head or leave a formula unevaluated.",
     "count_atoms": "Exact counts for an atom spec (atoms, residues, chains, residues by name, per chain, helix/strand percentages, base pairs of a duplex, radius of gyration, largest and smallest distance between two of its atoms) and, with attribute "
-                   "'bfactor' or 'occupancy', the mean, min and max and where. Never count a list or average yourself.",
+                   "'bfactor' or 'occupancy', the mean, min and max and where. With `to`, the closest distance between the spec and a "
+                   "second spec (an atom and a residue's side-chain oxygens, a ligand and a residue): use it, not the distance "
+                   "command, which takes exactly two atoms. Never count a list or average yourself.",
     "sequence_positions": "Exact letters at positions start..end of a sequence the user typed (counting from 1), every "
                           "position of a motif, the length, letter counts, the reverse complement. With chain='#1/A' the same for an "
                           "open chain (its sequence, what a residue number is, the Nth residue, missing residues); start=-N is the last N. Never "
@@ -592,7 +614,7 @@ import re as _re
 _GATES = {
     "gpcr_states": r"gpcr|receptor|\b(in)?active\b|\bstates?\b|multistate|gpcrdb|morph|conformation|agonist|antagonist",
     "membrane_view": r"membrane|bilayer|\bopm\b|lipid|extracellular|intracellular|cytoplasm|cytosol|transmembrane|periplasm",
-    "view_axis": r"axis|symmetry|\w+fold\b|down the|top view|end[- ]on|side view|look(ing)? (down|along|straight)|along the|broadside|face on",
+    "view_axis": r"axis|symmetry|\w+fold\b|down the|top view|end[- ]on|side view|side[- ]on|from the side|sideways|upright|standing up|vertical|look(ing)? (down|along|straight)|along the|broadside|face on",
     "sequence_identity": r"identit|identical|similar|homolog|sequence|percent",
     "search_pdb": r"\b(open|load|fetch|get|find|show|search)\b.{0,60}\b(structure|complex|pdb|entry|entries|model)|\bpdb\b|"
                   r"\b(open|load|fetch|find|search for)\s+(a|an|some|any)\b",

@@ -1,6 +1,6 @@
 # Tested models
 
-Scores are from Pellaeon's own request sets, run through the real panel and checked by the program (the resulting ChimeraX state, the commands run, the cards shown). Local models ran on an RTX 4070 Super (12 GB). Last run: 2026-10-02, Pellaeon 0.2.8.
+Scores are from Pellaeon's own request sets, run through the real panel and checked by the program (the resulting ChimeraX state, the commands run, the cards shown). Local models ran on an RTX 4070 Super (12 GB). The 0.3.1 table below is from December 2026; older tables say which version they ran.
 
 ## Which model
 
@@ -8,13 +8,46 @@ Scores are from Pellaeon's own request sets, run through the real panel and chec
 |---|---|---|
 | Highest score in the feature comparison | ChatGPT `gpt-6-sol` | Plus/Pro subscription, sign in from Settings; about 10 s a request |
 | Faster, same account | ChatGPT `gpt-6-luna` | about 7 s a request |
-| Free, nothing to install | Gemini `gemini-flash-lite-latest` | free key, 15 requests a minute; vision; 32/32 on the precise-request set below |
+| Free, nothing to install | Gemini `gemini-4-hydrogen` | free key; 33/33 on the questions with a computed answer below (one session each). `gemini-flash-lite-latest` answers faster |
 | Private, on a 12 GB GPU | Ollama `gemma4:12b` | runs on your computer |
 | Private, faster | Ollama `qwen3.5:9b` | about 2.5 s a request; a few more mistakes on display and ligand requests |
 
-The ChatGPT sign-in also lists the gpt-6.1 models (`gpt-6.1-sol`, `gpt-6.1-terra`), not scored here. ChatGPT sometimes refuses a request as "possible biological risk" on ordinary structural biology, seen with SARS-CoV-2 spike and nanobody structures. That refusal comes from the provider; another model or provider handles the same request.
+The ChatGPT sign-in also lists the gpt-6.1 and gpt-6.2 models; `gpt-6.1-terra` and `gpt-6.2-sol` are scored only on the questions with a computed answer. ChatGPT sometimes refuses a request as "possible biological risk" on ordinary structural biology, seen with SARS-CoV-2 spike and nanobody structures. That refusal comes from the provider; another model or provider handles the same request.
 
-## Scores
+## Pellaeon 0.3.1 (December 2026)
+
+Everyday requests: the 152 below, once per model (Luna twice). Measured questions: 27 questions about an open structure ("how many glycines in chain A", "closest approach of the ligand to Lys 48"), three repeats per model. The same sets were run on 0.3.0 for comparison.
+
+| Model | Everyday 0.3.0 | Everyday 0.3.1 | Questions 0.3.1 | Notes |
+|---|---|---|---|---|
+| `gpt-6-luna` | 276/304 | 280/304 | 54/54 (two repeats) | |
+| Gemini `gemini-flash-lite-latest` | | 139/152 | 26/27 (one repeat) | free key; about 2 s a request (median) |
+| Gemini `gemini-4-hydrogen` | | 138/152 | 27/27 (one repeat) | free key; slower, it thinks before answering and makes about twice as many tool calls (each one a request against a free key's daily limit) |
+| `gemma4:12b` | 128/152 | 130/152 | 78/81 | |
+| `gemma4:e4b` | 98/152 | 104/152 | 73/81 | |
+| `granite4.1:3b` | | 81/152 | 65/81 | experimental: about 2 GB, for a laptop without a large GPU; expect mistakes |
+
+Two of the 152 checks were corrected between the runs. On the other 150 requests, 0.3.1 against 0.3.0: Luna +1, `gemma4:12b` +2, `gemma4:e4b` +5. Most of the gain for small models is on questions and on requests where Pellaeon now finishes the step itself (an assembly, "show only", a refused command repaired, a command offered with Apply). One run per model moves a few requests either way by chance, so differences of two or three requests are not meaningful.
+
+How these were run: the everyday and question numbers are from the release candidate one fix before 0.3.1 (Apply then offered at most three commands; one Luna request lost its fourth command to that and passes with the release). Luna's questions ran on a build from the same day before the final review fixes; the two Gemini rows on an earlier build of 0.3.1. For `gemma4:12b`, nine everyday requests failed on a local timeout of the test setup and were run again. After these runs a few more fixes went in: "only their atoms while the rest stays in cartoon" no longer hides the cartoon, more spellings of model and residue lists are repaired (`#1,#2`, `:RET,:296`, `/A:296,113,:RET`, `#3/:RET`), and "residue 296" of an open chain is read as the structure's numbering. They were checked on Luna (the 30-request canary, the questions and the sequence set, all passed) and Flash-Lite (questions unchanged at 26/27), not on the full everyday set.
+
+## Questions with a computed answer (Pellaeon 0.3.0)
+
+Questions whose answer is a number or a sequence letter: counts, distances, residue numbering, base pairs, B-factors, positions in a typed sequence, and finding a structure in the PDB. Pellaeon computes these with its own tools; the score says whether the model called the tool and reported its value. Written during development, so they measure regression, not an unseen benchmark.
+
+| Model | 27 questions on open structures | 6 sequence questions | Sessions per question |
+|---|---|---|---|
+| `gpt-6-luna` | 81/81 | 18/18 | 3 |
+| `gpt-6.1-terra` | 80/81 | 18/18 | 3 |
+| `gpt-6.2-sol` | 78/81 | 18/18 | 3 |
+| `gemini-4-hydrogen` | 27/27 | 6/6 | 1 |
+| `gemma4:12b` | 20/27 | 5/6 | 1 |
+
+- Every miss of the three ChatGPT models is one question: asked to open an archaeal tRNA, the model opened a correct entry of its own choice instead of asking which one.
+- `gemini-4-hydrogen`: the 6 sequence questions ran on a pre-release build of 0.3.0, the 27 on the release.
+- `gemma4:12b`: of its 8 misses, 5 said it could not be done, 2 gave a value without calling the tool, and 1 kept trying commands that do not exist.
+
+## Scores (Pellaeon 0.2.8, October 2026)
 
 | Model | Everyday requests (152 × 3) | ChimeraX features (31 × 3) | Feature comparison (19 × 2) | Time per request |
 |---|---|---|---|---|

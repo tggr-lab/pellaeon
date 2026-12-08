@@ -165,6 +165,8 @@ def compute_displacement(session, prep: Dict[str, Any], matchmaker_returns=None)
     return {
         "pairing": basis, "paired_residues": len(rows), "coverage": "%d of %d residues of %s paired" % (len(rows), total_other, prep["other_spec"]),
         "mean_displacement": round(float(arr.mean()), 2), "max_displacement": round(float(arr.max()), 2),
+        # the residue itself, beside the number: a small model read the region list instead
+        "max_displacement_residue": ("%s %s, chain %s" % (top[0][0].name.capitalize(), num(top[0][0]), top[0][0].chain_id)) if top else "",
         "rms_displacement": round(float((arr ** 2).mean() ** 0.5), 2), "not_compared": int(total_other - len(rows)),
         "ref_spec": prep["ref_spec"], "other_spec": prep["other_spec"],
         "residues_over_2A": int((arr > 2.0).sum()),
@@ -477,6 +479,10 @@ def spec_atoms(session, text: str) -> Dict[str, Any]:
         res = results.atoms.unique_residues
         out = {"used": used.strip(), "atoms": len(results.atoms), "residues": len(res),
                "models": len(results.models), "shown": int(results.atoms.displays.sum()) if len(results.atoms) else 0}
+        try:     # residues drawn as cartoon (a cartoon style changes nothing on screen when none is)
+            out["ribbons"] = int(res.ribbon_displays.sum()) if len(res) else 0
+        except Exception:  # noqa: BLE001
+            pass
         if 0 < len(res) <= 3:     # what the residues are: a model that selected one residue guessed its type
             out["names"] = ["%s %s" % (_res_key(r, len(results.models) > 1), r.name) for r in res]
         return out
@@ -1332,6 +1338,117 @@ def chain_sequence(session, spec: str) -> Dict[str, Any]:
             "description": (c.description or "")[:80]}
 
 
+_SCOPE_RE = re.compile(r"^\s*(#[\d.,\-]+)?\s*(/[A-Za-z0-9_,\-]+)?\s*$")
+
+
+def residue_group_chains(session, spec: str = ""):
+    """The polymer chains a residue_groups scope names ('', '#1', '#1/A', '#1/A,B', '/A'), as core.segments.Chain
+    records with each residue's secondary structure and chain breaks. ([Chain], error)."""
+    from chimerax.atomic import AtomicStructure
+    from chimerax.core.commands import atomspec
+    from .core.segments import Chain, Res, HELIX, STRAND, COIL
+    text = (spec or "").strip()
+    if text.lower() in ("all", "*", "every", "everything", "#*"):
+        text = ""
+    if not _SCOPE_RE.match(text):
+        return [], ("spec names a model or chains only, like '#1', '#1/A' or '/A,B' (got %r); the group and the "
+                    "filters do the rest" % text)
+    if text:
+        try:
+            atoms = atomspec.AtomSpecArg.parse(text, session)[0].evaluate(session).atoms
+        except Exception as e:
+            return [], "%r is not an atom spec ChimeraX reads: %s" % (text, e)
+        hit = {(a.structure, a.residue.chain_id) for a in atoms} if len(atoms) < 2000 else \
+            set(zip(atoms.structures, atoms.residues.chain_ids))
+        structures = []
+        for s, _ in hit:
+            if s not in structures:
+                structures.append(s)
+        structures.sort(key=lambda s: s.id)
+    else:
+        hit = None
+        structures = list(session.models.list(type=AtomicStructure))
+        structures.sort(key=lambda s: s.id)
+    out = []
+    for s in structures:
+        if not isinstance(s, AtomicStructure):
+            continue
+        model = "#" + s.id_string
+        for c in s.chains:
+            if hit is not None and (s, c.chain_id) not in hit:
+                continue
+            res, brk, prev = [], False, None
+            for r in c.residues:
+                if r is None:
+                    brk = True
+                    continue
+                if prev is not None and not prev.connects_to(r):
+                    brk = True
+                ss = HELIX if r.is_helix else STRAND if r.is_strand else COIL
+                res.append(Res(int(r.number), (r.insertion_code or "").strip(), ss, int(r.ss_id), brk and prev is not None))
+                brk, prev = False, r
+            if not res:
+                continue
+            mine = {(x.number, x.icode) for x in res}
+            same = s.residues[s.residues.chain_ids == c.chain_id]
+            others = [(int(n), (ic or "").strip()) for n, ic in zip(same.numbers, same.insertion_codes)
+                      if (int(n), (ic or "").strip()) not in mine]
+            out.append(Chain(model, c.chain_id, res, c.polymer_type == 1, others))
+    return out, ""
+
+
+def residue_groups(session, group: str, spec: str = "", min_length: Any = None, max_length: Any = None,
+                   ordinal: Any = None, count: Any = None) -> Dict[str, Any]:
+    """Read-only: the residue_groups tool. Secondary-structure segments or chain ends computed exactly
+    (core.segments), with ChimeraX specs that are checked here: each spec is evaluated and must select exactly the
+    residues it stands for; a compact range that does not is replaced by the residues one by one."""
+    from chimerax.core.commands import atomspec
+    from .core import segments
+    chains, err = residue_group_chains(session, spec)
+    if err:
+        return {"error": err}
+    if not chains:
+        return {"error": "No polymer chain with coordinates matches %r." % (spec or "the open models")}
+    models = sorted({c.model for c in chains}, key=lambda m: [int(x) for x in m.lstrip("#").split(".") if x.isdigit()])
+
+    def selects(text: str):
+        if not text:
+            return set()
+        rs = atomspec.AtomSpecArg.parse(text, session)[0].evaluate(session).atoms.unique_residues
+        return {("#" + r.structure.id_string, r.chain_id, int(r.number), (r.insertion_code or "").strip()) for r in rs}
+
+    def expected(chain_name: str, keys):
+        m, c = chain_name.split("/", 1)
+        return {(m, c, int(k[0]), k[1]) for k in keys}
+
+    def verified(result) -> bool:
+        want = set()
+        for name, keys in result["_picked"].items():
+            want |= expected(name, keys)
+        if selects(result["spec"]) != want:
+            return False
+        segs = result["segments"]
+        return all(selects(s["spec"]) == expected(s["chain"], k) for s, k in zip(segs, result["_segment_keys"]))
+
+    out = segments.residue_groups(chains, group, min_length, max_length, ordinal, count, keep_keys=True)
+    if "error" in out:
+        return out
+    try:
+        if not verified(out):
+            out = segments.residue_groups(chains, group, min_length, max_length, ordinal, count, compact=False, keep_keys=True)
+            if not verified(out):
+                return {"error": "The residues were found but no spec selects exactly them (repeated residue numbers in a chain)."}
+            out.setdefault("notes", []).append("Residues are listed one by one: a range would also select others.")
+    except Exception as e:
+        return {"error": "Could not check the spec: %s" % e}
+    out.pop("_picked", None)
+    out.pop("_segment_keys", None)
+    if len(models) > 1:
+        out.setdefault("notes", []).append("The spec covers %d models (%s): each is counted on its own; give one id, "
+                                           "like '%s', for one." % (len(models), ", ".join(models[:6]) + (" ..." if len(models) > 6 else ""), models[0]))
+    return out
+
+
 def _pct(n: int, d: int) -> float:
     """n of d as a percentage with one decimal, halves up as the calculate tool rounds them: 5 of 16 is 31.3, where
     round(31.25, 1) gives 31.2 and the same share had two values."""
@@ -1530,9 +1647,20 @@ def _closest(session, atoms, to: str) -> Dict[str, Any]:
     best = None
     for x, y in blocks:
         d = np.linalg.norm(x.scene_coords[:, None, :] - y.scene_coords[None, :, :], axis=2)
+        if shared:
+            # overlapping specs ('#1:189,ligand' to '#1:189@OD1,OD2'): a pair inside one residue is a bond, not an
+            # approach between the two groups
+            def rids(g):
+                return np.array([id(r) for r in (g.residues if hasattr(g, "residues") else [a.residue for a in g])])
+            same = rids(x)[:, None] == rids(y)[None, :]
+            d[same] = np.inf
+            if not np.isfinite(d).any():
+                continue
         i, j = np.unravel_index(int(d.argmin()), d.shape)
         if best is None or d[i, j] < best[0]:
             best = (float(d[i, j]), x[int(i)], y[int(j)])
+    if best is None:
+        return {"error": "The two specs only overlap within the same residues; give two specs that do not overlap."}
 
     def name(x):
         return "#%s/%s:%d%s@%s (%s)" % (x.structure.id_string, x.residue.chain_id, x.residue.number,
@@ -1540,10 +1668,59 @@ def _closest(session, atoms, to: str) -> Dict[str, Any]:
     out = {"to": used.strip(), "distance_A": round(best[0], 3), "between": [name(best[1]), name(best[2])],
            "pairs_compared": int(pairs), "what": "the smallest distance over every atom pair of the two specs"}
     if shared:
-        out["what"] += (", leaving out pairs with both atoms in both specs: atoms the specs share are measured to the "
-                        "rest of the other spec only")
+        out["what"] += (", leaving out pairs with both atoms in both specs and pairs inside one residue: atoms the "
+                        "specs share are measured to the rest of the other spec only")
         out["left_out"] = "%d atoms are in both specs; pairs of two of them are not compared" % shared
     return out
+
+
+def distance_fallback(session, args: str) -> Dict[str, Any]:
+    """`distance A B` refused because A and B do not match exactly two atoms. Read-only. When both specs match atoms
+    and one holds several: the closest approach between them (what "closest distance from Lys296 NZ to the Glu113
+    oxygens" means). When a spec matches no atom although its residue exists: that residue's atom names, so a guessed
+    name (OG1 in a Glu) can be corrected. {} when neither applies."""
+    from chimerax.core.commands import atomspec
+    import re as _re
+    # a space joins specs into one (a union), which is why `distance` saw them together: find the one split where
+    # both halves are whole specs; with several candidates prefer a second half starting with '#'; else give up
+    text = args.strip()
+    splits = []
+    for m in _re.finditer(r"\s+", text):
+        left, right = text[:m.start()], text[m.end():]
+        try:
+            p1, u1, r1 = atomspec.AtomSpecArg.parse(left, session)
+            p2, u2, r2 = atomspec.AtomSpecArg.parse(right, session)
+        except Exception:  # noqa: BLE001
+            continue
+        if u1.strip() and u2.strip() and not r1.strip() and not r2.strip():
+            splits.append((left, right, p1, p2))
+    if len(splits) > 1:
+        splits = [x for x in splits if x[1].startswith("#")]
+    if len(splits) != 1:
+        return {}
+    used, used2, first, second = splits[0]
+    try:
+        a, b = first.evaluate(session).atoms, second.evaluate(session).atoms
+    except Exception:  # noqa: BLE001
+        return {}
+    if len(a) and len(b) and len(a) + len(b) > 2:
+        near = _closest(session, a, used2)
+        if "error" in near:
+            return {}
+        near["from"] = used.strip()
+        return {"closest_approach": near}
+    names = {}
+    for spec_text, got in ((used, a), (used2, b)):
+        if len(got) or "@" not in spec_text:
+            continue
+        try:
+            res = atomspec.AtomSpecArg.parse(_re.sub(r"@\S*", "", spec_text.strip()), session)[0].evaluate(session).atoms.unique_residues
+        except Exception:  # noqa: BLE001
+            continue
+        for r in list(res)[:3]:
+            names["#%s/%s:%d%s (%s)" % (r.structure.id_string, r.chain_id, r.number, r.insertion_code or "", r.name)] = \
+                [x.name for x in r.atoms]
+    return {"atom_names": names} if names else {}
 
 
 def _insertion_coded(residues) -> List[str]:
@@ -1805,14 +1982,17 @@ def view_axis(session, spec: str = "", axis: str = "short") -> Dict[str, Any]:
     center = xyz.mean(axis=0)
     cov = np.cov((xyz - center).T)
     vals, vecs = np.linalg.eigh(cov)          # ascending: vecs[:, 0] = least extent, vecs[:, 2] = greatest
-    which = {"short": 0, "long": 2, "side": 2}.get((axis or "short").lower())
+    which = {"short": 0, "long": 2, "side": 2, "upright": 2}.get((axis or "short").lower())
     if which is None:
-        return {"error": "axis must be 'short' (look down the thin direction), 'long' (rod end-on) or 'side' (rod broadside)."}
+        return {"error": "axis must be 'short' (look down the thin direction), 'long' (rod end-on), 'side' (rod broadside) "
+                         "or 'upright' (side view, long axis vertical)."}
     look = vecs[:, which]
     cam = session.main_view.camera
-    if (axis or "").lower() == "side":
-        # camera looks along the middle axis with the long axis horizontal on screen
-        view_dir, screen_up = vecs[:, 1], vecs[:, 0]
+    if (axis or "").lower() in ("side", "upright"):
+        # camera looks along the middle axis; 'side' lays the long axis horizontal on screen, 'upright' stands it
+        # vertical (a 7-helix receptor's longest axis runs along its helices: "helices standing upright")
+        view_dir = vecs[:, 1]
+        screen_up = vecs[:, 2] if axis.lower() == "upright" else vecs[:, 0]
         frame = orthonormal_frame(-view_dir, ydir=screen_up).axes()
     else:
         # keep the current camera's sense so the view does not flip on repeat; nothing else to keep

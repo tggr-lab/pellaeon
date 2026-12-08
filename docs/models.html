@@ -9,13 +9,15 @@
 <main><div class="doc"><nav class="toc"><details open><summary>Contents</summary><div class="toc">
 <ul>
 <li><a href="#which-model">Which model</a></li>
-<li><a href="#scores">Scores</a></li>
+<li><a href="#pellaeon-031-december-2026">Pellaeon 0.3.1 (December 2026)</a></li>
+<li><a href="#questions-with-a-computed-answer-pellaeon-030">Questions with a computed answer (Pellaeon 0.3.0)</a></li>
+<li><a href="#scores-pellaeon-028-october-2026">Scores (Pellaeon 0.2.8, October 2026)</a></li>
 <li><a href="#free-tier-limits">Free-tier limits</a></li>
 <li><a href="#local-models">Local models</a></li>
 </ul>
 </div>
 </details></nav><article><h1 id="tested-models">Tested models</h1>
-<p>Scores are from Pellaeon's own request sets, run through the real panel and checked by the program (the resulting ChimeraX state, the commands run, the cards shown). Local models ran on an RTX 4070 Super (12 GB). Last run: 2026-10-02, Pellaeon 0.2.8.</p>
+<p>Scores are from Pellaeon's own request sets, run through the real panel and checked by the program (the resulting ChimeraX state, the commands run, the cards shown). Local models ran on an RTX 4070 Super (12 GB). The 0.3.1 table below is from December 2026; older tables say which version they ran.</p>
 <h2 id="which-model">Which model</h2>
 <div class="table-wrap"><table>
 <thead>
@@ -38,8 +40,8 @@
 </tr>
 <tr>
 <td>Free, nothing to install</td>
-<td>Gemini <code>gemini-flash-lite-latest</code></td>
-<td>free key, 15 requests a minute; vision; 32/32 on the precise-request set below</td>
+<td>Gemini <code>gemini-4-hydrogen</code></td>
+<td>free key; 33/33 on the questions with a computed answer below (one session each). <code>gemini-flash-lite-latest</code> answers faster</td>
 </tr>
 <tr>
 <td>Private, on a 12 GB GPU</td>
@@ -53,8 +55,116 @@
 </tr>
 </tbody>
 </table></div>
-<p>The ChatGPT sign-in also lists the gpt-6.1 models (<code>gpt-6.1-sol</code>, <code>gpt-6.1-terra</code>), not scored here. ChatGPT sometimes refuses a request as "possible biological risk" on ordinary structural biology, seen with SARS-CoV-2 spike and nanobody structures. That refusal comes from the provider; another model or provider handles the same request.</p>
-<h2 id="scores">Scores</h2>
+<p>The ChatGPT sign-in also lists the gpt-6.1 and gpt-6.2 models; <code>gpt-6.1-terra</code> and <code>gpt-6.2-sol</code> are scored only on the questions with a computed answer. ChatGPT sometimes refuses a request as "possible biological risk" on ordinary structural biology, seen with SARS-CoV-2 spike and nanobody structures. That refusal comes from the provider; another model or provider handles the same request.</p>
+<h2 id="pellaeon-031-december-2026">Pellaeon 0.3.1 (December 2026)</h2>
+<p>Everyday requests: the 152 below, once per model (Luna twice). Measured questions: 27 questions about an open structure ("how many glycines in chain A", "closest approach of the ligand to Lys 48"), three repeats per model. The same sets were run on 0.3.0 for comparison.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Everyday 0.3.0</th>
+<th>Everyday 0.3.1</th>
+<th>Questions 0.3.1</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>gpt-6-luna</code></td>
+<td>276/304</td>
+<td>280/304</td>
+<td>54/54 (two repeats)</td>
+<td></td>
+</tr>
+<tr>
+<td>Gemini <code>gemini-flash-lite-latest</code></td>
+<td></td>
+<td>139/152</td>
+<td>26/27 (one repeat)</td>
+<td>free key; about 2 s a request (median)</td>
+</tr>
+<tr>
+<td>Gemini <code>gemini-4-hydrogen</code></td>
+<td></td>
+<td>138/152</td>
+<td>27/27 (one repeat)</td>
+<td>free key; slower, it thinks before answering and makes about twice as many tool calls (each one a request against a free key's daily limit)</td>
+</tr>
+<tr>
+<td><code>gemma4:12b</code></td>
+<td>128/152</td>
+<td>130/152</td>
+<td>78/81</td>
+<td></td>
+</tr>
+<tr>
+<td><code>gemma4:e4b</code></td>
+<td>98/152</td>
+<td>104/152</td>
+<td>73/81</td>
+<td></td>
+</tr>
+<tr>
+<td><code>granite4.1:3b</code></td>
+<td></td>
+<td>81/152</td>
+<td>65/81</td>
+<td>experimental: about 2 GB, for a laptop without a large GPU; expect mistakes</td>
+</tr>
+</tbody>
+</table></div>
+<p>Two of the 152 checks were corrected between the runs. On the other 150 requests, 0.3.1 against 0.3.0: Luna +1, <code>gemma4:12b</code> +2, <code>gemma4:e4b</code> +5. Most of the gain for small models is on questions and on requests where Pellaeon now finishes the step itself (an assembly, "show only", a refused command repaired, a command offered with Apply). One run per model moves a few requests either way by chance, so differences of two or three requests are not meaningful.</p>
+<p>How these were run: the everyday and question numbers are from the release candidate one fix before 0.3.1 (Apply then offered at most three commands; one Luna request lost its fourth command to that and passes with the release). Luna's questions ran on a build from the same day before the final review fixes; the two Gemini rows on an earlier build of 0.3.1. For <code>gemma4:12b</code>, nine everyday requests failed on a local timeout of the test setup and were run again. After these runs a few more fixes went in: "only their atoms while the rest stays in cartoon" no longer hides the cartoon, more spellings of model and residue lists are repaired (<code>#1,#2</code>, <code>:RET,:296</code>, <code>/A:296,113,:RET</code>, <code>#3/:RET</code>), and "residue 296" of an open chain is read as the structure's numbering. They were checked on Luna (the 30-request canary, the questions and the sequence set, all passed) and Flash-Lite (questions unchanged at 26/27), not on the full everyday set.</p>
+<h2 id="questions-with-a-computed-answer-pellaeon-030">Questions with a computed answer (Pellaeon 0.3.0)</h2>
+<p>Questions whose answer is a number or a sequence letter: counts, distances, residue numbering, base pairs, B-factors, positions in a typed sequence, and finding a structure in the PDB. Pellaeon computes these with its own tools; the score says whether the model called the tool and reported its value. Written during development, so they measure regression, not an unseen benchmark.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Model</th>
+<th>27 questions on open structures</th>
+<th>6 sequence questions</th>
+<th>Sessions per question</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>gpt-6-luna</code></td>
+<td>81/81</td>
+<td>18/18</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>gpt-6.1-terra</code></td>
+<td>80/81</td>
+<td>18/18</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>gpt-6.2-sol</code></td>
+<td>78/81</td>
+<td>18/18</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>gemini-4-hydrogen</code></td>
+<td>27/27</td>
+<td>6/6</td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>gemma4:12b</code></td>
+<td>20/27</td>
+<td>5/6</td>
+<td>1</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>Every miss of the three ChatGPT models is one question: asked to open an archaeal tRNA, the model opened a correct entry of its own choice instead of asking which one.</li>
+<li><code>gemini-4-hydrogen</code>: the 6 sequence questions ran on a pre-release build of 0.3.0, the 27 on the release.</li>
+<li><code>gemma4:12b</code>: of its 8 misses, 5 said it could not be done, 2 gave a value without calling the tool, and 1 kept trying commands that do not exist.</li>
+</ul>
+<h2 id="scores-pellaeon-028-october-2026">Scores (Pellaeon 0.2.8, October 2026)</h2>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -228,7 +338,7 @@
 <p>Below 30/38 and not recommended: <code>command-r7b</code>, <code>cogito:8b</code>, <code>granite4:1b</code>, <code>qwen2.5:3b</code>, <code>granite4:micro</code>, <code>mistral-nemo:12b</code>, <code>lfm2.5:8b</code>, <code>llama3.2:3b</code>, <code>llama3-groq-tool-use:8b</code>, <code>granite3.3:2b</code>, <code>smollm2:1.7b</code>, <code>nemotron-mini:4b</code>. No tool calling, so unusable: <code>gemma3:12b</code>, <code>falcon3:3b</code>, <code>exaone3.5:2.4b</code>.</p>
 <p>Ollama keeps the previous model loaded for a few minutes; on a full card the new one runs on the CPU until the old one unloads.</p></article></div></main>
 <script>(function(){function sync(){var open=window.innerWidth>=820;document.querySelectorAll(".toc details").forEach(function(d){if(open)d.setAttribute("open","");else d.removeAttribute("open");});}sync();window.addEventListener("resize",sync);})();</script>
-<footer><div class="in">Pellaeon v0.3.0 · <a href="https://doi.org/10.5281/zenodo.23395411" title="Amir, Y. Pellaeon: an AI assistant for UCSF ChimeraX. Zenodo. https://doi.org/10.5281/zenodo.23395411">Cite: doi:10.5281/zenodo.23395411</a> · MIT license · Named after Gilad Pellaeon, captain of the <i>Chimaera</i>. Not affiliated with UCSF. · <a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxpellaeon">ChimeraX Toolshed</a> · <a href="https://github.com/tggr-lab/pellaeon/releases">Releases</a><br><span class="credits"><a href="https://github.com/tggr-lab" title="Translational Genetics and Genomics Research Lab"><img class="lab" src="img/tggr.png" alt="TGGR Lab"></a><span>Made by <a href="https://github.com/YAMIR-1138">Yam Amir</a> at the <a href="https://github.com/tggr-lab">TGGR Lab</a>.</span></span></div></footer>
+<footer><div class="in">Pellaeon v0.3.1 · <a href="https://doi.org/10.5281/zenodo.23395411" title="Amir, Y. Pellaeon: an AI assistant for UCSF ChimeraX. Zenodo. https://doi.org/10.5281/zenodo.23395411">Cite: doi:10.5281/zenodo.23395411</a> · MIT license · Named after Gilad Pellaeon, captain of the <i>Chimaera</i>. Not affiliated with UCSF. · <a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxpellaeon">ChimeraX Toolshed</a> · <a href="https://github.com/tggr-lab/pellaeon/releases">Releases</a><br><span class="credits"><a href="https://github.com/tggr-lab" title="Translational Genetics and Genomics Research Lab"><img class="lab" src="img/tggr.png" alt="TGGR Lab"></a><span>Made by <a href="https://github.com/YAMIR-1138">Yam Amir</a> at the <a href="https://github.com/tggr-lab">TGGR Lab</a>.</span></span></div></footer>
 <script>
 (function(){
   document.querySelectorAll(".demo-panel").forEach(function(panel){

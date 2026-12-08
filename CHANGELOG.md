@@ -2,6 +2,20 @@
 
 Notes for earlier versions are on the [releases page](https://github.com/tggr-lab/pellaeon/releases).
 
+## 0.3.1 (2026-12-08)
+
+More of the work moves from the model into Pellaeon. The model reads what you want and writes the reply; Pellaeon computes, checks and repairs where a rule can decide, and steps aside when it cannot.
+
+- A measured question ("how many glycines are in chain A?", "which chain has the most residues?", "what is the average B-factor of the ligand?") is computed by Pellaeon before the model answers, and the reply carries that number. Pellaeon only does this when it understood every word of the question and the question names one target; otherwise the model answers as before. A question that comes with a request ("colour chain B red and tell me how many lysines it has") is measured as asked, even when the model measured something else.
+- In the answer to a how-to question ("how do I open a ligand from the CCD?"), the commands are shown with an Apply button instead of being run. Clicking it runs exactly the command shown, with undo. Only commands ChimeraX accepts are offered, at most eight.
+- A command ChimeraX refuses is repaired when exactly one small edit that keeps the model's words makes it valid (`color #1 bfactor` becomes `color bfactor #1`). A repair never changes a command into one that opens a window or does something else.
+- "Show only chain B" hides the rest when the model only drew chain B. Asked for the biological assembly of an entry that defines one, Pellaeon builds it when the model only listed it. In "Ask before every command" mode both are confirmed first.
+- Tool arguments laid out wrongly by the model (`count_atoms #1,protein,helix`, `spec:solvent`) are read as meant, and the reply says how they were read. A filter that correctly matches nothing stays zero. A command sent under a tool's name runs the tool. A PDB id sent to AlphaFold (`open alphafold:7kkl`) opens the PDB entry, unless the request asks for AlphaFold. `view side` turns the structure side-on, unless you saved a view called "side".
+- A typed PDB id or UniProt accession is opened without a question, and UniProt entry names (HBB_HUMAN) are looked up exactly.
+- Local models: an empty answer from a small model is retried once without the tool list; a reply is capped at 8192 tokens, so a model caught in a loop stops instead of holding the GPU.
+- One request runs at most 100 commands, then stops and says so.
+- Gemini's suggested model is Flash-Lite again. Since 0.3.0 it answers the sequence-position questions it used to get wrong, it scores about the same as Gemini 4 Hydrogen, and it makes about half as many tool calls per request, so it sends fewer requests against a free key's daily limit. A Gemini setup saved under 0.3.0 keeps Hydrogen; choose `gemini-flash-lite-latest` in Settings to switch.
+
 ## 0.3.0 (2026-12-06)
 
 Answers a tool can compute are now computed, and the panel shows where each number came from.

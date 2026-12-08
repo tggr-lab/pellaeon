@@ -293,6 +293,8 @@ def format_state(state: Dict[str, Any]) -> str:
                               + (" and %d more" % (n_ch - 12) if n_ch > 12 else ""))
             if m.get("entry"):
                 extras.append(m["entry"])
+            if m.get("frames"):
+                extras.append("%d frames (a morph or trajectory; play it with: %s)" % (int(m["frames"]), m.get("play") or ""))
             common = m.get("het_names") or {}
             for kind, names in (m.get("hets") or {}).items():
                 extras.append("%s %s" % ("ligands" if kind == "ligand" else kind,

@@ -156,7 +156,10 @@ class UniProtClient:
         # organisms outside the table answer differently now
         default = _norm_org(organism) in ("", "human", "homo sapiens", "9606") or \
             (organism or "").strip().lower() in _RELEASED_TAXON_KEYS
-        key = "%s_%s_%s" % ("resolve3" if default else "resolve4", query.lower(), (organism or "").lower())
+        entry_name = bool(re.match(r"^[A-Z0-9]{1,6}_[A-Z0-9]{2,5}$", query.upper()) and "_" in query
+                          and re.search(r"[A-Za-z]", query.split("_")[1]))
+        # entry names (HBB_HUMAN) are looked up exactly since 0.3.1: their old free-text answers are not reused
+        key = "%s_%s_%s" % ("resolve5" if entry_name else "resolve3" if default else "resolve4", query.lower(), (organism or "").lower())
         hit = self._cached(key)
         if hit is not None:
             return hit
@@ -169,6 +172,12 @@ class UniProtClient:
             org_clause = ' AND (organism_name:"%s")' % organism.strip().replace('"', "")
         if re.match(r"^[OPQ][0-9][A-Z0-9]{3}[0-9]$|^[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2}$", query.upper()):
             queries = ["(accession:%s)" % query.upper()]
+        elif re.match(r"^[A-Z0-9]{1,6}_[A-Z0-9]{2,5}$", query.upper()) and re.search(r"[A-Za-z]", query.split("_")[1]):
+            # an entry name (HBB_HUMAN) names one entry: looked up exactly. As free text it returned unrelated genes.
+            # The fallbacks keep today's behaviour for a name that is not an entry.
+            q = query.replace('"', "")
+            queries = ["(id:%s)" % query.upper(),
+                       "(gene_exact:%s)%s AND (reviewed:true)" % (q, org_clause), "%s%s" % (q, org_clause)]
         else:
             q = query.replace('"', "")
             queries = [
@@ -201,16 +210,21 @@ class UniProtClient:
                     merged.append(r)
 
         exact = None
+        by_entry = queries[0].startswith("(id:")
         for n, uq in enumerate(queries):
             results = fetch(uq)
             if results is None:
                 break
-            if n == 0 and results and not queries[0].startswith("(accession:"):
+            if n == 0 and results and not queries[0].startswith(("(accession:", "(id:")):
                 exact = results   # an exact gene symbol: no ranking needed
                 add(results)
                 break
             add(results)
-            if queries[0].startswith("(accession:") and results:
+            if by_entry and n == 0:
+                # an inactive entry (merged or deleted, no organism) can share the name: only the live one counts
+                merged[:] = [r for r in merged if (r.get("organism") or {}).get("scientificName")]
+                by_entry = bool(merged)
+            if queries[0].startswith(("(accession:", "(id:")) and merged:
                 break
             if n >= 2 and merged:   # gene + protein-name searches gathered: enough to rank
                 break
@@ -281,7 +295,7 @@ class UniProtClient:
                             or any(x.lower() in toks for x in (c.get("synonyms") or []))
                             for c in out["candidates"])
                 best_q = self._name_score(query, best)[0]
-                if exact is None and best_q == 0 and not named:
+                if exact is None and best_q == 0 and not named and not by_entry:
                     # nothing is called that in this organism (GFP is a jellyfish protein, "spike" a viral one):
                     # a list of unrelated proteins must not become a silent resolution
                     out["note"] = ("No %s protein is named '%s'. It may be a protein of another organism (then say which, "

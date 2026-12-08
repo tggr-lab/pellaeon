@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rhodopsin activation by light - Pellaeon</title><link rel="icon" href="logo.png" type="image/png"><link rel="stylesheet" href="site.css?v=c98d7796">
+<meta name="description" content="Rhodopsin activation by light in ChimeraX: compare the dark and Meta II structures, measure the broken salt bridge, and watch a morph between them with Pellaeon."><link rel="canonical" href="https://tggr-lab.github.io/pellaeon/rhodopsin.html">
+<meta property="og:title" content="Rhodopsin activation by light - Pellaeon"><meta property="og:description" content="Rhodopsin activation by light in ChimeraX: compare the dark and Meta II structures, measure the broken salt bridge, and watch a morph between them with Pellaeon."><meta property="og:image" content="https://tggr-lab.github.io/pellaeon/img/gui/hero_poster.jpg"><meta property="og:image:width" content="1920"><meta property="og:image:height" content="1080"><meta property="og:image:alt" content="A request typed into Pellaeon above the erythrocruorin assembly, its globin surfaces see-through and its hemes white"><meta property="og:url" content="https://tggr-lab.github.io/pellaeon/rhodopsin.html"><meta property="og:type" content="website"><meta name="twitter:card" content="summary_large_image"></head>
+<body><div class="nav"><div class="in"><a class="brand" href="index.html"><img src="logo.png" alt="">Pellaeon</a><a class="link" href="index.html">Home</a><a class="link" href="install.html">Install</a><a class="link active" href="tutorials.html">Tutorials</a><a class="link" href="models.html">Tested models</a><a class="link" href="mcp.html">Pellaeon and MCP</a><a class="link" href="classic.html">Classic edition</a><span class="spacer"></span><a class="link gh" href="https://github.com/tggr-lab/pellaeon">GitHub</a><button class="theme" id="theme-btn" type="button" title="Theme: follows your system. Click to switch" aria-label="Switch theme">&#9680;</button></div></div>
+<script>(function(){var k="pellaeon-theme",r=document.documentElement;function ap(v){if(v)r.setAttribute("data-theme",v);else r.removeAttribute("data-theme");}var v=null;try{v=localStorage.getItem(k);}catch(e){}ap(v);document.addEventListener("DOMContentLoaded",function(){var b=document.getElementById("theme-btn");if(!b)return;var names={"":"system","light":"light","dark":"dark"};function lab(){b.title="Theme: "+names[r.getAttribute("data-theme")||""]+". Click to switch";}lab();b.onclick=function(){var cur=r.getAttribute("data-theme")||"";var nxt=cur===""?"light":cur==="light"?"dark":"";ap(nxt||null);try{nxt?localStorage.setItem(k,nxt):localStorage.removeItem(k);}catch(e){}lab();};});})();</script>
+<script data-goatcounter="https://pellaeon.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
+<main><div class="doc"><nav class="toc"><details open><summary>Contents</summary><div class="toc">
+<ul>
+<li><a href="#1-open-the-dark-state">1. Open the dark state</a></li>
+<li><a href="#2-find-the-retinal-binding-lysine">2. Find the retinal-binding lysine</a></li>
+<li><a href="#3-find-the-conserved-motif">3. Find the conserved motif</a></li>
+<li><a href="#4-open-and-superimpose-the-active-state">4. Open and superimpose the active state</a></li>
+<li><a href="#5-the-retinal-pocket">5. The retinal pocket</a></li>
+<li><a href="#6-measure-the-salt-bridge">6. Measure the salt bridge</a></li>
+<li><a href="#7-measure-the-helix-6-shift">7. Measure the helix 6 shift</a></li>
+<li><a href="#8-color-by-residue-displacement">8. Color by residue displacement</a></li>
+<li><a href="#9-morph-between-the-states">9. Morph between the states</a></li>
+<li><a href="#10-inspect-the-morph">10. Inspect the morph</a></li>
+<li><a href="#see-also">See also</a></li>
+<li><a href="#references">References</a></li>
+</ul>
+</div>
+</details></nav><article><h1 id="rhodopsin-activation-by-light">Rhodopsin activation by light</h1><nav class="subnav" aria-label="Tutorials"><a class="tn-all" href="tutorials.html">&larr; All tutorials</a><a href="surfaces.html">Previous: Electrostatics and hydrophobicity</a><a href="phage-t4.html">Next: Phage T4</a></nav>
+<p>Rhodopsin is the light receptor in rod cells. Retinal binds Lys296, and Glu113 is the counterion in the dark (Sakmar et al. 1989; Zhukovsky and Oprian 1989). After one photon isomerizes retinal, the salt bridge breaks and helix 6 swings outward to expose the G protein binding site (Farrens et al. 1996; Choe et al. 2011). Compare dark-state rhodopsin (PDB 1U19; Okada et al. 2004) with active Meta II (PDB 3PXO; Choe et al. 2011) in ten steps. In the last one you watch the switch happen.</p>
+<p>We tested the requests with a free Gemini key (<code>gemini-flash-lite-latest</code>) and local models <code>gemma4:12b</code> and <code>gemma4:e4b</code>. For the smallest model, specify PDB entries, atom names and model numbers. Larger models also follow looser wording ("open 1u19, rhodopsin in the dark state", "morph from the dark structure to the active one"). Step 10 and the movie request were tested on Flash-Lite and on GPT-6 Luna only.</p>
+<h3 id="1-open-the-dark-state">1. Open the dark state</h3>
+<blockquote>
+<p>Open PDB entry 1u19 and delete chain B.</p>
+</blockquote>
+<pre><code>open 1u19
+delete #1/B
+</code></pre>
+<p>1U19 contains two copies of dark-state rhodopsin. Keep one: the morph in step 9 needs a single chain in each structure.</p>
+<figure><img loading="lazy" alt="1U19 chain A as a cartoon" src="img/rhodopsin/s1_open.webp" /><figcaption>1U19 chain A as a cartoon</figcaption></figure>
+<h3 id="2-find-the-retinal-binding-lysine">2. Find the retinal-binding lysine</h3>
+<blockquote>
+<p>Which residue is at position 296 of chain A?</p>
+</blockquote>
+<p>Lys296. Pellaeon uses the structure's own numbering: the chain starts with an acetyl cap numbered 0, so the 296th letter of the sequence is Ala295.</p>
+<figure><img loading="lazy" alt="Lys296 and the retinal bound to it" src="img/rhodopsin/s2_lys296.webp" /><figcaption>Lys296 and the retinal bound to it</figcaption></figure>
+<h3 id="3-find-the-conserved-motif">3. Find the conserved motif</h3>
+<blockquote>
+<p>Where is the NPVIY motif in chain A?</p>
+</blockquote>
+<p>The sequence search places NPxxY at residues 302 to 306, at the end of helix 7. This conserved motif changes its contacts with helix 8 on activation (Fritze et al. 2003).</p>
+<figure><img loading="lazy" alt="The NPVIY motif, residues 302 to 306, at the end of helix 7" src="img/rhodopsin/s3_npxxy.webp" /><figcaption>The NPVIY motif, residues 302 to 306, at the end of helix 7</figcaption></figure>
+<h3 id="4-open-and-superimpose-the-active-state">4. Open and superimpose the active state</h3>
+<blockquote>
+<p>Now open 3pxo, the active Meta II state, and superimpose it on the first structure.</p>
+</blockquote>
+<pre><code>open 3pxo
+matchmaker #2 to #1
+</code></pre>
+<p>Most of the receptor stays in place. RMSD is 1.22 Å over 235 pruned pairs and 2.92 Å over all 326.</p>
+<figure><img loading="lazy" alt="Dark state (blue) and Meta II (orange) superimposed" src="img/rhodopsin/s4_superimpose.webp" /><figcaption>Dark state (blue) and Meta II (orange) superimposed</figcaption></figure>
+<h3 id="5-the-retinal-pocket">5. The retinal pocket</h3>
+<blockquote>
+<p>Show the retinal, Lys296 and Glu113 as sticks in both structures.</p>
+</blockquote>
+<pre><code>show #1-2:RET,296,113 atoms
+style #1-2:RET,296,113 stick
+</code></pre>
+<figure><img loading="lazy" alt="Retinal, Lys296 and Glu113 in both structures" src="img/rhodopsin/s5_pocket.webp" /><figcaption>Retinal, Lys296 and Glu113 in both structures</figcaption></figure>
+<h3 id="6-measure-the-salt-bridge">6. Measure the salt bridge</h3>
+<blockquote>
+<p>Measure the distances from Lys296 NZ to Glu113 OE1 and OE2 in each structure. Which is closest?</p>
+</blockquote>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>NZ to OE1</th>
+<th>NZ to OE2</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Dark (1U19)</td>
+<td>3.71 Å</td>
+<td><strong>3.45 Å</strong></td>
+</tr>
+<tr>
+<td>Meta II (3PXO)</td>
+<td><strong>5.29 Å</strong></td>
+<td>6.83 Å</td>
+</tr>
+</tbody>
+</table></div>
+<p>The salt bridge spans 3.45 Å from NZ to OE2 in the dark. In Meta II the closest oxygen is 5.29 Å away. Atom names (NZ, OE1, OE2) worked across the tested models. Larger models also handled "the closest distance between Lys296 and Glu113's side-chain oxygens".</p>
+<figure><img loading="lazy" alt="Lys296 NZ to the nearest Glu113 oxygen: 3.45 Å in the dark, 5.29 Å in Meta II" src="img/rhodopsin/s6_saltbridge.webp" /><figcaption>Lys296 NZ to the nearest Glu113 oxygen: 3.45 Å in the dark, 5.29 Å in Meta II</figcaption></figure>
+<h3 id="7-measure-the-helix-6-shift">7. Measure the helix 6 shift</h3>
+<blockquote>
+<p>Measure the distance between the CA atoms of residue 251 in the two structures.</p>
+</blockquote>
+<p>The shift is 7.08 Å at residue 251, near the cytoplasmic end of helix 6, which swings out on activation.</p>
+<figure><img loading="lazy" alt="Residue 251 CA in both structures, 7.08 Å apart" src="img/rhodopsin/s7_tm6.webp" /><figcaption>Residue 251 CA in both structures, 7.08 Å apart</figcaption></figure>
+<h3 id="8-color-by-residue-displacement">8. Color by residue displacement</h3>
+<blockquote>
+<p>Color the active structure by how far each residue moved from the dark state, and tell me which residue moved the most.</p>
+</blockquote>
+<p>Pellaeon superimposes the structures and colors 3PXO by CA shift from grey (no shift) through gold and orange to red (6 Å or more). 91 of 326 residues moved more than 2 Å. The largest shift, 15.0 Å, is at Gln236, where helices 5 and 6 meet. In the dark state it is in a loop; in Meta II it ends a longer helix 5. The dark structure is hidden so the colors are easy to see; <code>show #1 models</code> brings it back.</p>
+<figure><img loading="lazy" alt="3PXO colored by how far each residue moved; Gln236 moved most" src="img/rhodopsin/s8_moved.webp" /><figcaption>3PXO colored by how far each residue moved; Gln236 moved most</figcaption></figure>
+<h3 id="9-morph-between-the-states">9. Morph between the states</h3>
+<blockquote>
+<p>Make a morph from #1 to #2.</p>
+</blockquote>
+<pre><code>morph #1,2
+</code></pre>
+<p>Model #3 plays once and stops at the active state.</p>
+<p>Save the morph as a movie.</p>
+<blockquote>
+<p>Record a movie of #3 playing and save it as ~/Desktop/rhodopsin_morph.mp4</p>
+</blockquote>
+<pre><code>movie record
+coordset #3 1,51
+wait 51
+movie encode ~/Desktop/rhodopsin_morph.mp4
+</code></pre>
+<p>Pellaeon asks for confirmation because <code>movie</code> writes a file.</p>
+<p>The morph is a straight-line interpolation between the two structures, not a simulation of the real pathway.</p>
+<figure><img loading="lazy" alt="A frame halfway through the morph" src="img/rhodopsin/s9_morph.webp" /><figcaption>A frame halfway through the morph</figcaption></figure>
+<h3 id="10-inspect-the-morph">10. Inspect the morph</h3>
+<p>Color and measure the morph like the other structures. Colors stay fixed. Distances update each frame.</p>
+<blockquote>
+<p>Color #3 by how far each residue moved from #1.</p>
+<p>Show the retinal, Lys296 and Glu113 as sticks in #3.</p>
+<p>Measure Lys296 NZ to Glu113 OE1 and OE2 in #3.</p>
+<p>Play #3 again.</p>
+</blockquote>
+<pre><code>coordset #3 1,51
+</code></pre>
+<p>The red cytoplasmic ends of helices 5 and 6 swing out. At their junction, Gln236 moves 15.0 Å. Retinal straightens in the pocket. Distances go from 3.71 and 3.45 Å in the dark to 5.29 and 6.83 Å in Meta II. The closest oxygen changes from OE2 to OE1 as the salt bridge breaks.</p>
+<figure class="vid"><video controls muted playsinline preload="none" poster="img/rhodopsin/rhodopsin_morph.jpg" aria-label="Rhodopsin morphing from the dark state to Meta II and back, colored by displacement, 6 seconds"><source src="img/rhodopsin/rhodopsin_morph.mp4" type="video/mp4"><track kind="captions" srclang="en" label="English" src="img/rhodopsin/rhodopsin_morph.vtt"></video><figcaption>The morph colored by how far each residue moved, from the dark state to Meta II and back.</figcaption></figure>
+
+<figure class="vid"><video controls muted playsinline preload="none" poster="img/rhodopsin/rhodopsin_pocket.jpg" aria-label="The retinal pocket during the morph, 6 seconds"><source src="img/rhodopsin/rhodopsin_pocket.mp4" type="video/mp4"><track kind="captions" srclang="en" label="English" src="img/rhodopsin/rhodopsin_pocket.vtt"></video><figcaption>The retinal pocket during the morph. The two distances are shown in the corner here; in ChimeraX each dashed line carries its own label, and the two labels overlap.</figcaption></figure>
+
+<h2 id="see-also">See also</h2>
+<p>Rhodopsin is a class A GPCR. To compare active and inactive structures across human class A GPCRs, see <a href="https://tggr-lab.github.io/GPCompaRe/">GPCompaRe</a>.</p>
+<h2 id="references">References</h2>
+<p><strong>Structures</strong> (PDB data are CC0):</p>
+<ul>
+<li>1U19: Okada T, et al. The retinal conformation and its environment in rhodopsin in light of a new 2.2 Å crystal structure. <em>J Mol Biol</em> 342:571 (2004). <a href="https://doi.org/10.1016/j.jmb.2004.07.044">doi:10.1016/j.jmb.2004.07.044</a></li>
+<li>3PXO: Choe HW, et al. Crystal structure of metarhodopsin II. <em>Nature</em> 471:651 (2011). <a href="https://doi.org/10.1038/nature09789">doi:10.1038/nature09789</a></li>
+<li>wwPDB consortium. <em>Nat Struct Biol</em> 10:980 (2003).</li>
+</ul>
+<p><strong>Rhodopsin activation:</strong></p>
+<ul>
+<li>Glu113 as the counterion: Sakmar TP, Franke RR, Khorana HG. <em>PNAS</em> 86:8309 (1989), <a href="https://doi.org/10.1073/pnas.86.21.8309">doi:10.1073/pnas.86.21.8309</a>; Zhukovsky EA, Oprian DD. <em>Science</em> 246:928 (1989), <a href="https://doi.org/10.1126/science.2573154">doi:10.1126/science.2573154</a>.</li>
+<li>Helix movement on activation: Farrens DL, et al. <em>Science</em> 274:768 (1996), <a href="https://doi.org/10.1126/science.274.5288.768">doi:10.1126/science.274.5288.768</a>.</li>
+<li>The NPxxY motif: Fritze O, et al. <em>PNAS</em> 100:2290 (2003), <a href="https://doi.org/10.1073/pnas.0435715100">doi:10.1073/pnas.0435715100</a>.</li>
+</ul>
+<p><strong>UCSF ChimeraX.</strong> Molecular graphics and analyses performed with UCSF ChimeraX, developed by the Resource for Biocomputing, Visualization, and Informatics at the University of California, San Francisco, with support from National Institutes of Health. Meng EC, et al. <em>Protein Sci</em> 32:e4792 (2023).</p>
+<p>Made with Pellaeon (<a href="https://doi.org/10.5281/zenodo.23395411">doi:10.5281/zenodo.23395411</a>).</p></article></div></main>
+<script>(function(){function sync(){var open=window.innerWidth>=820;document.querySelectorAll(".toc details").forEach(function(d){if(open)d.setAttribute("open","");else d.removeAttribute("open");});}sync();window.addEventListener("resize",sync);})();</script>
+<footer><div class="in">Pellaeon v0.3.1 · <a href="https://doi.org/10.5281/zenodo.23395411" title="Amir, Y. Pellaeon: an AI assistant for UCSF ChimeraX. Zenodo. https://doi.org/10.5281/zenodo.23395411">Cite: doi:10.5281/zenodo.23395411</a> · MIT license · Named after Gilad Pellaeon, captain of the <i>Chimaera</i>. Not affiliated with UCSF. · <a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxpellaeon">ChimeraX Toolshed</a> · <a href="https://github.com/tggr-lab/pellaeon/releases">Releases</a><br><span class="credits"><a href="https://github.com/tggr-lab" title="Translational Genetics and Genomics Research Lab"><img class="lab" src="img/tggr.png" alt="TGGR Lab"></a><span>Made by <a href="https://github.com/YAMIR-1138">Yam Amir</a> at the <a href="https://github.com/tggr-lab">TGGR Lab</a>.</span></span></div></footer>
+<script>
+(function(){
+  document.querySelectorAll(".demo-panel").forEach(function(panel){
+    var btn = panel.querySelector(".demo-play"), ctl = panel.querySelector(".demo-ctl");
+    if (!btn || !ctl) return;
+    var img = btn.querySelector("img"), lbl = ctl.querySelector(".lbl");
+    btn.dataset.playing = "0";
+    function toggle(){
+      var playing = btn.dataset.playing !== "1";
+      btn.dataset.playing = playing ? "1" : "0";
+      ctl.dataset.playing = btn.dataset.playing;
+      img.setAttribute("src", playing ? img.dataset.gif + "?t=" + Date.now() : img.dataset.poster);
+      lbl.textContent = playing ? "Stop" : "Play recording";
+      btn.setAttribute("aria-label", playing ? "Stop the recording" : "Play the recording");
+    }
+    btn.addEventListener("click", toggle);
+    ctl.addEventListener("click", toggle);
+  });
+  var tabs = document.querySelectorAll(".demo-tab");
+  function selectDemo(tab){
+    tabs.forEach(function(t){
+      var on = t === tab;
+      t.setAttribute("aria-selected", on ? "true" : "false");
+      t.classList.toggle("active", on);
+    });
+    document.querySelectorAll(".demo-panel").forEach(function(p){
+      var show = p.id === tab.dataset.target;
+      if (!show) {
+        var b = p.querySelector(".demo-play");
+        if (b && b.dataset.playing === "1") b.click();
+        var v = p.querySelector("video");
+        if (v && !v.paused) v.pause();
+      }
+      p.hidden = !show;
+    });
+  }
+  tabs.forEach(function(tab, i){
+    tab.addEventListener("click", function(){ selectDemo(tab); });
+    tab.addEventListener("keydown", function(e){
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      var next = tabs[(i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+      next.focus();
+      selectDemo(next);
+      e.preventDefault();
+    });
+  });
+  var hint = document.getElementById("cmd-hint"), base = hint ? hint.textContent : "";
+  document.querySelectorAll("#cmd span[data-t]").forEach(function(sp){
+    sp.tabIndex = 0;
+    ["mouseenter","focus","click"].forEach(function(ev){ sp.addEventListener(ev, function(){ hint.textContent = sp.dataset.t; }); });
+    ["mouseleave","blur"].forEach(function(ev){ sp.addEventListener(ev, function(){ hint.textContent = base; }); });
+  });
+})();
+</script>
+</body></html>
