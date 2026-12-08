@@ -40,8 +40,8 @@
 </tr>
 <tr>
 <td>Free, nothing to install</td>
-<td>Gemini <code>gemini-4-hydrogen</code></td>
-<td>free key; 33/33 on the questions with a computed answer below (one session each). <code>gemini-flash-lite-latest</code> answers faster</td>
+<td>Gemini <code>gemini-flash-lite-latest</code></td>
+<td>free key; about 2 s a request. <code>gemini-4-hydrogen</code> scores about the same and sends about twice as many requests against the daily limit</td>
 </tr>
 <tr>
 <td>Private, on a 12 GB GPU</td>
@@ -52,6 +52,16 @@
 <td>Private, faster</td>
 <td>Ollama <code>qwen3.5:9b</code></td>
 <td>about 2.5 s a request; a few more mistakes on display and ligand requests</td>
+</tr>
+<tr>
+<td>Private, smaller GPU</td>
+<td>Ollama <code>gemma4:e4b</code></td>
+<td>more mistakes than <code>gemma4:12b</code> (table below)</td>
+</tr>
+<tr>
+<td>Laptop without a large GPU</td>
+<td>Ollama <code>granite4.1:3b</code></td>
+<td>experimental, about 2 GB; expect mistakes</td>
 </tr>
 </tbody>
 </table></div>

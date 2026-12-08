@@ -8,9 +8,11 @@ Scores are from Pellaeon's own request sets, run through the real panel and chec
 |---|---|---|
 | Highest score in the feature comparison | ChatGPT `gpt-6-sol` | Plus/Pro subscription, sign in from Settings; about 10 s a request |
 | Faster, same account | ChatGPT `gpt-6-luna` | about 7 s a request |
-| Free, nothing to install | Gemini `gemini-4-hydrogen` | free key; 33/33 on the questions with a computed answer below (one session each). `gemini-flash-lite-latest` answers faster |
+| Free, nothing to install | Gemini `gemini-flash-lite-latest` | free key; about 2 s a request. `gemini-4-hydrogen` scores about the same and sends about twice as many requests against the daily limit |
 | Private, on a 12 GB GPU | Ollama `gemma4:12b` | runs on your computer |
 | Private, faster | Ollama `qwen3.5:9b` | about 2.5 s a request; a few more mistakes on display and ligand requests |
+| Private, smaller GPU | Ollama `gemma4:e4b` | more mistakes than `gemma4:12b` (table below) |
+| Laptop without a large GPU | Ollama `granite4.1:3b` | experimental, about 2 GB; expect mistakes |
 
 The ChatGPT sign-in also lists the gpt-6.1 and gpt-6.2 models; `gpt-6.1-terra` and `gpt-6.2-sol` are scored only on the questions with a computed answer. ChatGPT sometimes refuses a request as "possible biological risk" on ordinary structural biology, seen with SARS-CoV-2 spike and nanobody structures. That refusal comes from the provider; another model or provider handles the same request.
 

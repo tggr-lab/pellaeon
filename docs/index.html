@@ -10,7 +10,7 @@
 <section class="hero">
   <div>
     <div class="hero-logo"><img class="on-light" src="img/logo_lockup.png" width="190" height="190" alt="Pellaeon"><img class="on-dark" src="img/logo_lockup_white.png" width="190" height="190" alt="Pellaeon"></div>
-    <p class="pill"><b>New</b> Pellaeon is in the <a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxpellaeon">ChimeraX Toolshed</a></p>
+    <p class="pill"><b>New</b> <a href="rhodopsin.html">Tutorial: rhodopsin activation by light</a></p>
     <h1>Talk to ChimeraX in plain English.</h1>
     <p class="lead">Open structures, inspect residues, compare models, and make figures from a chat panel inside ChimeraX. See the commands Pellaeon runs and copy or reuse them.</p>
     <div class="cmdbox"><pre id="install-cmd">toolshed install ChimeraX-Pellaeon</pre><button onclick="navigator.clipboard.writeText(document.getElementById('install-cmd').textContent).then(()=>this.textContent='Copied')">Copy</button></div>
@@ -36,7 +36,7 @@
 <p class="small">Setup steps: <a href="install.html">install guide</a>. Choosing a local or cloud model: <a href="models.html#which-model">model guidance</a>. With the default confirmation setting, file writes and destructive actions wait for your approval.</p>
 
 <h2>How it works</h2>
-<p>Pellaeon uses your current session and ChimeraX documentation to turn requests into commands. Each command is shown, and errors are returned to the model for correction.</p>
+<p>Pellaeon uses your current session and ChimeraX documentation to turn requests into commands. Each command is shown. A command ChimeraX refuses is repaired when one small edit makes it valid; otherwise the error goes back to the model. Ask how to do something and the commands come with an <b>Apply</b> button instead of being run.</p>
 <div class="howwrap">
 <svg class="how" viewBox="0 0 1180 500" role="img" aria-labelledby="how-title" xmlns="http://www.w3.org/2000/svg"><title id="how-title">How Pellaeon turns a sentence into ChimeraX commands and checks the result</title>
 <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent2)"/></marker></defs>
