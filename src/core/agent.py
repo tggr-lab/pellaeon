@@ -311,6 +311,9 @@ _CHAIN_SPEC_RE = re.compile(r"(?:^|[\s#\d.,])/[A-Za-z0-9]{1,4}(?=[:@\s,&]|$)")  
 _NO_CHAIN_CHECK = ("save", "open", "movie", "2dlabels", "cd", "log", "close")
 _USER_CHAINS_RE = re.compile(r"\bchains?\b|/[A-Za-z]", re.I)
 _PRONOUN_RE = re.compile(r"\b(it|this|that|this one|that one|the (model|structure|protein|molecule))\b", re.I)
+# what a displacement coloring answers: a request that only superimposes ("open 3pxo and superimpose it") got the
+# reference hidden and the other recolored, and the next request's colors went on a hidden model
+_DISPLACEMENT_ASK_RE = re.compile(r"colou?r|\bmov(e|ed|es|ing|ement)\b|shift|displac|differ|chang|compar|what happen|\bvs\.?\b|versus", re.I)
 _SUPERPOSE_ASK_RE = re.compile(r"\b(superpos\w*|superimpos\w*|align(?!ment windows?)\w*|rmsd|structural\w*|compare the structures|moved|displace\w*)\b", re.I)
 _NAMED_RESIDUE_RE = re.compile(r"\b(Ala|Arg|Asn|Asp|Cys|Gln|Glu|Gly|His|Ile|Leu|Lys|Met|Phe|Pro|Ser|Thr|Trp|Tyr|Val)\s?(-?)(\d{1,4})([A-Za-z]?)\b", re.I)
 _CHAIN_MENTION_RE = re.compile(r"\bchains?\s+([A-Za-z0-9])\b(?:\s*(?:,|and|&)\s*([A-Za-z0-9])\b)?", re.I)
@@ -976,6 +979,7 @@ class Agent:
         self._cancel = cancel      # seen by the batches and lookups of this turn (a re-run from the panel has none)
         start_len = len(self.conversation)
         usage = Usage()
+        self._disp_colored = None          # a model Pellaeon colored by displacement in this turn
         try:
             self._status("Thinking…")
             self._failed_this_turn = set()
@@ -1078,6 +1082,8 @@ class Agent:
                 asked = user_text if self._question_only else _q.question_part(user_text, question_only)
                 if asked:
                     self._prefetch_route(asked)
+            if self.config.guards and not switched_off("dispcolor") and self._route is None:
+                self._prefetch_displacement_color(user_text)
             if (self.config.edition == "chimerax" and self._question_only and hasattr(self.executor, "residue_provenance")
                     and self._route is None
                     and _RES_Q_RE.search(user_text) and not _WHY_RE.search(user_text)
@@ -1243,6 +1249,7 @@ class Agent:
         finally:
             self._status("")
             self._cancel = None
+            self._disp_colored = None   # a re-run of a color command after the turn is not dropped
             self._end_request()
             if getattr(self, "_in_turn", False):
                 self._in_turn = False
@@ -1637,6 +1644,70 @@ class Agent:
             res = ToolResult(res.call_id, res.name, json.dumps(dict({"answer": answer.text}, **{k: v for k, v in payload.items() if k != "answer"}),
                                                               ensure_ascii=False), is_error=False)
         return call, res, payload, answer
+
+    _DISP_COLOR_RE = re.compile(r"^\s*colou?r\s+(?P<tgt>#\d+|the morph)\s+by\s+how\s+(?:far|much)\s+each\s+residue\s+"
+                                r"(?:moved|shifted|has moved)\s+(?:from|relative to|compared (?:to|with))\s+(?P<ref>#\d+)\s*[.!]?\s*$", re.I)
+
+    def _prefetch_displacement_color(self, user_text: str) -> None:
+        """"Color #6 by how far each residue moved from #1": the comparison is the tool's, with both models named.
+        Models wrote `color bfactor #6` instead (a morph's B-factors are zero), so Pellaeon makes the call itself and
+        the model reports the result. Only with explicit models (#N, or "the morph" when exactly one is open)."""
+        m = self._DISP_COLOR_RE.match(user_text or "")
+        if not m:
+            return
+        try:
+            models = (self.executor.get_state() or {}).get("models") or []
+        except Exception:  # noqa: BLE001
+            return
+        ids = {str(x.get("id")) for x in models}
+        tgt = m.group("tgt")
+        if tgt.lower() == "the morph":
+            morphs = [str(x.get("id")) for x in models if str(x.get("name", "")).lower().startswith("morph")]
+            if len(morphs) != 1:
+                return
+            tgt = morphs[0]
+        ref = m.group("ref")
+        if tgt not in ids or ref not in ids or tgt == ref:
+            return
+        call = ToolCall(new_id(), "compare_structures", {"reference": ref, "other": tgt})
+        try:
+            res, payload = self._dispatch(call)
+        except (TurnCancelled, Cancelled):
+            raise
+        except Exception:  # noqa: BLE001
+            return
+        if res.is_error or not isinstance(payload, dict) or "error" in payload:
+            return
+        frames = next((int(x.get("frames") or 0) for x in models if str(x.get("id")) == tgt), 0)
+        if frames > 1 and payload.get("max_displacement") == 0:
+            # the morph stands on its first frame, the reference itself: "how far it moved" is read at its last frame
+            try:
+                self.executor.run_commands(["coordset %s %d" % (tgt, frames)])
+                call = ToolCall(new_id(), "compare_structures", {"reference": ref, "other": tgt})
+                res, payload = self._dispatch(call)
+            except (TurnCancelled, Cancelled):
+                raise
+            except Exception:  # noqa: BLE001
+                return
+            if res.is_error or not isinstance(payload, dict) or "error" in payload:
+                return
+        self.conversation.append(Message("assistant", [call]))
+        self.conversation.append(Message.tool_results([res]))
+        self.displacement_prefetches = getattr(self, "displacement_prefetches", 0) + 1
+        self._disp_colored = tgt        # set after the call: its own color commands must not be dropped
+
+    def _keep_disp_color(self, commands: List[str], text: str):
+        """The request asked only for the displacement coloring and Pellaeon did it (_prefetch_displacement_color).
+        A color or key command the model adds afterwards (`color byattribute bfactor #6`) would replace it."""
+        if not getattr(self, "_disp_colored", None):
+            return commands, [], "keep_disp_color"
+        out, notes = [], []
+        for c in commands:
+            if first_word(c) in ("color", "colour", "key"):
+                notes.append("`%s` dropped (%s is already colored by how far each residue moved)" % (c, self._disp_colored))
+                continue
+            out.append(c)
+        return out, notes, "keep_disp_color"
 
     def _prefetch_route(self, user_text: str) -> None:
         route = self._route_for(user_text)
@@ -2681,7 +2752,7 @@ class Agent:
             out.append(new)
         for step in (
                 self._key_for_coloring, self._show_before_style, self._cartoon_before_style, self._surface_before_style, self._scope_guard, self._ligand_with_ions,
-                self._compact_submodels, self._unasked_atoms, self._label_cap, self._structure_targets, self._show_hidden_model,
+                self._compact_submodels, self._unasked_atoms, self._label_cap, self._structure_targets, self._show_hidden_model, self._morph_same, self._keep_disp_color,
                 self._pdb_id_is_not_alphafold):
             try:
                 out, n, tag = step(out, text)
@@ -2882,11 +2953,15 @@ class Agent:
         When the user asked to see them and the batch shows or hides nothing, show the styled atoms first."""
         if not self._SHOW_ASK_RE.search(text or "") or not hasattr(self.executor, "spec_atoms"):
             return commands, [], "show_before_style"
-        if any(first_word(c) in ("show", "hide", "display") or c.lstrip().startswith("~") for c in commands):
-            return commands, [], "show_before_style"
         out, notes = [], []
         for c in commands:
             m = self._STYLE_SPEC_RE.match(c)
+            # a show or hide earlier in the batch that names this spec decides; one of another spec does not
+            # (`show #1/A:296 atoms` then `style :RET stick` left the hidden retinal hidden)
+            if m and any(first_word(x) in ("show", "hide", "display") or x.lstrip().startswith("~") for x in out) and (
+                    ":" not in m.group(1) or any(m.group(1).strip() in x for x in out
+                                                 if first_word(x) in ("show", "hide", "display") or x.lstrip().startswith("~"))):
+                m = None
             if m:
                 chk = self.executor.spec_atoms(m.group(1)) or {}
                 n, shown = chk.get("atoms"), chk.get("shown")
@@ -2978,6 +3053,31 @@ class Agent:
     LABEL_CAP = 60
 
     _SHOW_MODEL_RE = re.compile(r"^\s*show\s+(#\d+(?:\s*,\s*\d+)*)\s*$", re.I)
+
+    _MORPH_SAME_RE = re.compile(r"^(\s*morph\s+#?([\d.]+(?:\s*,\s*#?[\d.]+)+)\b.*?)\s+same\s+(?:true|t|1|yes)\b(.*)$", re.I)
+
+    def _morph_same(self, commands: List[str], text: str):
+        """`morph #1,2 same true` pairs residues by chain and number; for two structures whose residues differ (1u19
+        and 3pxo: the retinal is 1296 in one and 801 in the other) the retinal and every unpaired residue drop out of
+        the morph. Keep `same true` only when the structures have the same residues."""
+        if not hasattr(self.executor, "same_residues"):
+            return commands, [], "morph_same"
+        out, notes = [], []
+        for c in commands:
+            m = self._MORPH_SAME_RE.match(c)
+            if m:
+                ids = [x.strip().lstrip("#") for x in m.group(2).split(",")]
+                try:
+                    same = self.executor.same_residues(ids)
+                except Exception:  # noqa: BLE001
+                    same = None
+                if same is False:
+                    new = (m.group(1) + m.group(3)).rstrip()
+                    notes.append("`%s` -> `%s` (the structures do not have the same residues; `same true` would drop the "
+                                 "residues that do not pair by number, such as a ligand)" % (c, new))
+                    c = new
+            out.append(c)
+        return out, notes, "morph_same"
 
     def _show_hidden_model(self, commands: List[str], text: str):
         """`show #2` shows the atoms of #2; when #2 itself is hidden nothing appears. Show the model too."""
@@ -4133,7 +4233,12 @@ class Agent:
             out["pairing_fallback"] = True
             out["pairing_note"] = ("Residues were paired by chain ID and residue number because no alignment was available. "
                                    "This is only meaningful if both structures use the same numbering; treat the displacement figures as approximate.")
-        if disp.get("color_commands"):
+        if disp.get("color_commands") and _SUPERPOSE_ASK_RE.search(self._turn_text or "") \
+                and not _DISPLACEMENT_ASK_RE.search(self._turn_text or ""):
+            out["colored"] = False
+            out["note"] = ("Superposed only: the request did not ask to color by displacement, so colors and shown "
+                           "models are unchanged. The numbers above are still valid.")
+        elif disp.get("color_commands"):
             col = self.execute_commands(disp["color_commands"], origin="compare")
             out["colored"] = bool(col.get("ok"))
             out["commands"] = out["commands"] + col.get("results", [])
@@ -4165,7 +4270,7 @@ class Agent:
         if len(opened) >= 2:
             self.execute_commands(["matchmaker %s to %s" % (opened[1]["model"], opened[0]["model"])], origin="gpcrdb", preapproved=True)
             # no recording recipe here: given one, the model records a movie to the desktop unasked
-            out["animation"] = ("For a state-change animation: morph %s,%s frames 30 same true  (makes a new model; play it with "
+            out["animation"] = ("For a state-change animation: morph %s,%s frames 30  (makes a new model; play it with "
                                 "coordset #N 1,30). Record or save only if the user asks."
                                 % (opened[0]["model"].lstrip("#"), opened[1]["model"].lstrip("#")))
         if not states:

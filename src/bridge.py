@@ -578,6 +578,38 @@ def _models_removed(trigger_name, models):
         _clear_overlays(session)
 
 
+def _overlay_models(session) -> list:
+    out = []
+    try:
+        from chimerax.color_key.model import get_model
+        key = get_model(session, create=False)
+        if key is not None and not key.deleted:
+            out.append(key)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from chimerax.label.label2d import session_labels
+        lm = session_labels(session, create=False)
+        lbl = lm.named_label("pellaeon_title") if lm is not None else None
+        if lbl is not None and lbl.drawing is not None:
+            out.append(lbl.drawing)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _sync_overlays(session) -> None:
+    """The key and title describe their structures: hidden while all of those are hidden (a morph hides its inputs and
+    the key stayed over the morph), shown again with them."""
+    owners = [m for m in (getattr(session, "_pellaeon_overlay_owners", None) or []) if not getattr(m, "deleted", False)]
+    if not owners:
+        return
+    shown = any(m.display and m.parents_displayed for m in owners)
+    for o in _overlay_models(session):
+        if bool(o.display) != shown:
+            o.display = shown
+
+
 def _clear_overlays(session) -> None:
     removed = []
     try:
@@ -769,6 +801,15 @@ class ChimeraXExecutor:
             entry["info"] = [self.command_usage(hm.group(1)) if hm.group(1) else
                              "help opens the documentation browser; ask for a command's usage instead."]
             return
+        if re.match(r"^\s*movie\s+record\b", cmd, re.I):
+            try:   # an encode that was refused leaves the recorder running; every later `movie record` then fails
+                mv = getattr(self.session, "movie", None)
+                if mv is not None and mv.is_recording():
+                    run(self.session, "movie stop", log=False)
+                    run(self.session, "movie reset", log=False)
+                    entry["note"] = "A recording left running by an earlier request was stopped and its frames cleared first."
+            except Exception:  # noqa: BLE001
+                pass
         perr, phint = parse_error_and_hint(self.session, cmd)
         if perr and "repair" not in {x.strip() for x in os.environ.get("PELLAEON_OFF", "").split(",")}:
             try:
@@ -853,6 +894,7 @@ class ChimeraXExecutor:
                                                if t in self.session.tools.list()] + new
         try:
             _track_overlays(self.session, commands, results)
+            _sync_overlays(self.session)
         except Exception:  # noqa: BLE001  (bookkeeping must never fail a command batch)
             pass
         try:
@@ -1033,6 +1075,21 @@ class ChimeraXExecutor:
             from .core.agent import switched_off
             fixed = None if switched_off("repair") else repair_command(self.session, text)
             return (True, fixed[0]) if fixed else (False, parse_error(self.session, text) or "not a complete command")
+        return _run_on_main_thread(self.session, work)
+
+    def same_residues(self, model_ids: List[str]) -> Optional[bool]:
+        """Whether every listed atomic model has the same residues (chain, number, name), as `morph ... same true`
+        assumes; None when a model is missing."""
+        def work():
+            from chimerax.atomic import AtomicStructure
+            by_id = {m.id_string: m for m in self.session.models.list() if isinstance(m, AtomicStructure)}
+            sigs = []
+            for mid in model_ids:
+                m = by_id.get(str(mid).lstrip("#"))
+                if m is None:
+                    return None
+                sigs.append([(r.chain_id, r.number, r.insertion_code, r.name) for r in m.residues])
+            return all(s == sigs[0] for s in sigs[1:])
         return _run_on_main_thread(self.session, work)
 
     def spec_atoms(self, text: str) -> Dict[str, Any]:

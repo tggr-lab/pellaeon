@@ -9,6 +9,7 @@
 <main><div class="doc"><nav class="toc"><details open><summary>Contents</summary><div class="toc">
 <ul>
 <li><a href="#which-model">Which model</a></li>
+<li><a href="#pellaeon-032-december-2026">Pellaeon 0.3.2 (December 2026)</a></li>
 <li><a href="#pellaeon-031-december-2026">Pellaeon 0.3.1 (December 2026)</a></li>
 <li><a href="#questions-with-a-computed-answer-pellaeon-030">Questions with a computed answer (Pellaeon 0.3.0)</a></li>
 <li><a href="#scores-pellaeon-028-october-2026">Scores (Pellaeon 0.2.8, October 2026)</a></li>
@@ -66,6 +67,8 @@
 </tbody>
 </table></div>
 <p>The ChatGPT sign-in also lists the gpt-6.1 and gpt-6.2 models; <code>gpt-6.1-terra</code> and <code>gpt-6.2-sol</code> are scored only on the questions with a computed answer. ChatGPT sometimes refuses a request as "possible biological risk" on ordinary structural biology, seen with SARS-CoV-2 spike and nanobody structures. That refusal comes from the provider; another model or provider handles the same request.</p>
+<h2 id="pellaeon-032-december-2026">Pellaeon 0.3.2 (December 2026)</h2>
+<p>0.3.2 fixes morphs, movies and a few command repairs (see the changelog); the table below is from 0.3.1. On 0.3.2, Gemini <code>gemini-flash-lite-latest</code> passed 139 of the 152 everyday requests, as on 0.3.1, and <code>gpt-6-luna</code> passed the 30-request check set twice. The local models were not rerun.</p>
 <h2 id="pellaeon-031-december-2026">Pellaeon 0.3.1 (December 2026)</h2>
 <p>Everyday requests: the 152 below, once per model (Luna twice). Measured questions: 27 questions about an open structure ("how many glycines in chain A", "closest approach of the ligand to Lys 48"), three repeats per model. The same sets were run on 0.3.0 for comparison.</p>
 <div class="table-wrap"><table>
@@ -348,7 +351,7 @@
 <p>Below 30/38 and not recommended: <code>command-r7b</code>, <code>cogito:8b</code>, <code>granite4:1b</code>, <code>qwen2.5:3b</code>, <code>granite4:micro</code>, <code>mistral-nemo:12b</code>, <code>lfm2.5:8b</code>, <code>llama3.2:3b</code>, <code>llama3-groq-tool-use:8b</code>, <code>granite3.3:2b</code>, <code>smollm2:1.7b</code>, <code>nemotron-mini:4b</code>. No tool calling, so unusable: <code>gemma3:12b</code>, <code>falcon3:3b</code>, <code>exaone3.5:2.4b</code>.</p>
 <p>Ollama keeps the previous model loaded for a few minutes; on a full card the new one runs on the CPU until the old one unloads.</p></article></div></main>
 <script>(function(){function sync(){var open=window.innerWidth>=820;document.querySelectorAll(".toc details").forEach(function(d){if(open)d.setAttribute("open","");else d.removeAttribute("open");});}sync();window.addEventListener("resize",sync);})();</script>
-<footer><div class="in">Pellaeon v0.3.1 · <a href="https://doi.org/10.5281/zenodo.23395411" title="Amir, Y. Pellaeon: an AI assistant for UCSF ChimeraX. Zenodo. https://doi.org/10.5281/zenodo.23395411">Cite: doi:10.5281/zenodo.23395411</a> · MIT license · Named after Gilad Pellaeon, captain of the <i>Chimaera</i>. Not affiliated with UCSF. · <a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxpellaeon">ChimeraX Toolshed</a> · <a href="https://github.com/tggr-lab/pellaeon/releases">Releases</a><br><span class="credits"><a href="https://github.com/tggr-lab" title="Translational Genetics and Genomics Research Lab"><img class="lab" src="img/tggr.png" alt="TGGR Lab"></a><span>Made by <a href="https://github.com/YAMIR-1138">Yam Amir</a> at the <a href="https://github.com/tggr-lab">TGGR Lab</a>.</span></span></div></footer>
+<footer><div class="in">Pellaeon v0.3.2 · <a href="https://doi.org/10.5281/zenodo.23395411" title="Amir, Y. Pellaeon: an AI assistant for UCSF ChimeraX. Zenodo. https://doi.org/10.5281/zenodo.23395411">Cite: doi:10.5281/zenodo.23395411</a> · MIT license · Named after Gilad Pellaeon, captain of the <i>Chimaera</i>. Not affiliated with UCSF. · <a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxpellaeon">ChimeraX Toolshed</a> · <a href="https://github.com/tggr-lab/pellaeon/releases">Releases</a><br><span class="credits"><a href="https://github.com/tggr-lab" title="Translational Genetics and Genomics Research Lab"><img class="lab" src="img/tggr.png" alt="TGGR Lab"></a><span>Made by <a href="https://github.com/YAMIR-1138">Yam Amir</a> at the <a href="https://github.com/tggr-lab">TGGR Lab</a>.</span></span></div></footer>
 <script>
 (function(){
   document.querySelectorAll(".demo-panel").forEach(function(panel){

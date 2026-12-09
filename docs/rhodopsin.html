@@ -17,35 +17,55 @@
 <li><a href="#7-measure-the-helix-6-shift">7. Measure the helix 6 shift</a></li>
 <li><a href="#8-color-by-residue-displacement">8. Color by residue displacement</a></li>
 <li><a href="#9-morph-between-the-states">9. Morph between the states</a></li>
-<li><a href="#10-inspect-the-morph">10. Inspect the morph</a></li>
+<li><a href="#10-watch-it-happen">10. Watch it happen</a></li>
 <li><a href="#see-also">See also</a></li>
 <li><a href="#references">References</a></li>
 </ul>
 </div>
 </details></nav><article><h1 id="rhodopsin-activation-by-light">Rhodopsin activation by light</h1><nav class="subnav" aria-label="Tutorials"><a class="tn-all" href="tutorials.html">&larr; All tutorials</a><a href="surfaces.html">Previous: Electrostatics and hydrophobicity</a><a href="phage-t4.html">Next: Phage T4</a></nav>
 <p>Rhodopsin is the light receptor in rod cells. Retinal binds Lys296, and Glu113 is the counterion in the dark (Sakmar et al. 1989; Zhukovsky and Oprian 1989). After one photon isomerizes retinal, the salt bridge breaks and helix 6 swings outward to expose the G protein binding site (Farrens et al. 1996; Choe et al. 2011). Compare dark-state rhodopsin (PDB 1U19; Okada et al. 2004) with active Meta II (PDB 3PXO; Choe et al. 2011) in ten steps. In the last one you watch the switch happen.</p>
-<p>We tested the requests with a free Gemini key (<code>gemini-flash-lite-latest</code>) and local models <code>gemma4:12b</code> and <code>gemma4:e4b</code>. For the smallest model, specify PDB entries, atom names and model numbers. Larger models also follow looser wording ("open 1u19, rhodopsin in the dark state", "morph from the dark structure to the active one"). Step 10 and the movie request were tested on Flash-Lite and on GPT-6 Luna only.</p>
+<p>The page is one chat of 21 requests and needs Pellaeon 0.3.2 or later. Every picture is a screenshot taken right after the request above it, in a ChimeraX window of 1200 by 800 pixels, and the commands are the ones Pellaeon ran (the movies were saved to another folder in the test). We ran the whole chat eight times with a free Gemini key (<code>gemini-flash-lite-latest</code>): seven runs did every request as shown; in the eighth the model wrote 3.44 Å for a distance of 3.449 Å in step 5. One run with GPT-6 Luna also did every request. The full chat has not been run on local models. A different model can choose other colors or another zoom, so your screen may differ in detail.</p>
 <h3 id="1-open-the-dark-state">1. Open the dark state</h3>
 <blockquote>
 <p>Open PDB entry 1u19 and delete chain B.</p>
+<p>Hide the ligands and ions, make the background white, and use soft lighting with silhouettes.</p>
+<p>Turn the view so we look from the side, with the helices standing upright.</p>
 </blockquote>
 <pre><code>open 1u19
-delete #1/B
+delete /B
+hide ligand | ions
+set bgColor white
+lighting soft
+graphics silhouettes true
 </code></pre>
-<p>1U19 contains two copies of dark-state rhodopsin. Keep one: the morph in step 9 needs a single chain in each structure.</p>
-<figure><img loading="lazy" alt="1U19 chain A as a cartoon" src="img/rhodopsin/s1_open.webp" /><figcaption>1U19 chain A as a cartoon</figcaption></figure>
+<p>1U19 contains two copies of dark-state rhodopsin. Keep one: the morph in step 9 needs a single chain in each structure. The retinal counts as a ligand and is hidden too; step 2 brings it back. The side view comes from Pellaeon's <code>view_axis</code> tool, which turns the long axis of the receptor upright.</p>
+<figure><img loading="lazy" alt="1U19 chain A on a white background" src="img/rhodopsin/s1_open.webp" /><figcaption>1U19 chain A on a white background</figcaption></figure>
 <h3 id="2-find-the-retinal-binding-lysine">2. Find the retinal-binding lysine</h3>
 <blockquote>
 <p>Which residue is at position 296 of chain A?</p>
 </blockquote>
 <p>Lys296. Pellaeon uses the structure's own numbering: the chain starts with an acetyl cap numbered 0, so the 296th letter of the sequence is Ala295.</p>
-<figure><img loading="lazy" alt="Lys296 and the retinal bound to it" src="img/rhodopsin/s2_lys296.webp" /><figcaption>Lys296 and the retinal bound to it</figcaption></figure>
+<blockquote>
+<p>Show Lys296 and the retinal as sticks and color the retinal gold.</p>
+</blockquote>
+<pre><code>show #1/A:296 atoms
+style #1/A:296 stick
+show :RET atoms
+style :RET stick
+color :RET gold
+</code></pre>
+<figure><img loading="lazy" alt="Lys296 and the gold retinal inside the helix bundle" src="img/rhodopsin/s2_lys296.webp" /><figcaption>Lys296 and the gold retinal inside the helix bundle</figcaption></figure>
 <h3 id="3-find-the-conserved-motif">3. Find the conserved motif</h3>
 <blockquote>
 <p>Where is the NPVIY motif in chain A?</p>
 </blockquote>
 <p>The sequence search places NPxxY at residues 302 to 306, at the end of helix 7. This conserved motif changes its contacts with helix 8 on activation (Fritze et al. 2003).</p>
-<figure><img loading="lazy" alt="The NPVIY motif, residues 302 to 306, at the end of helix 7" src="img/rhodopsin/s3_npxxy.webp" /><figcaption>The NPVIY motif, residues 302 to 306, at the end of helix 7</figcaption></figure>
+<blockquote>
+<p>Color the NPVIY motif red.</p>
+</blockquote>
+<pre><code>color #1/A:302-306 red
+</code></pre>
+<figure><img loading="lazy" alt="The NPVIY motif in red, residues 302 to 306" src="img/rhodopsin/s3_npxxy.webp" /><figcaption>The NPVIY motif in red, residues 302 to 306</figcaption></figure>
 <h3 id="4-open-and-superimpose-the-active-state">4. Open and superimpose the active state</h3>
 <blockquote>
 <p>Now open 3pxo, the active Meta II state, and superimpose it on the first structure.</p>
@@ -54,19 +74,36 @@ delete #1/B
 matchmaker #2 to #1
 </code></pre>
 <p>Most of the receptor stays in place. RMSD is 1.22 Å over 235 pruned pairs and 2.92 Å over all 326.</p>
-<figure><img loading="lazy" alt="Dark state (blue) and Meta II (orange) superimposed" src="img/rhodopsin/s4_superimpose.webp" /><figcaption>Dark state (blue) and Meta II (orange) superimposed</figcaption></figure>
+<blockquote>
+<p>Hide the ligands in 3pxo, then color the dark state (#1) light blue and the active structure (#2) orange.</p>
+</blockquote>
+<pre><code>hide #2 &amp; ligand
+color #1 light blue
+color #2 orange
+</code></pre>
+<figure><img loading="lazy" alt="Dark state (light blue) and Meta II (orange) superimposed" src="img/rhodopsin/s4_superimpose.webp" /><figcaption>Dark state (light blue) and Meta II (orange) superimposed</figcaption></figure>
 <h3 id="5-the-retinal-pocket">5. The retinal pocket</h3>
 <blockquote>
 <p>Show the retinal, Lys296 and Glu113 as sticks in both structures.</p>
+<p>Make the cartoons 70% transparent and zoom in on the retinal pocket.</p>
 </blockquote>
-<pre><code>show #1-2:RET,296,113 atoms
-style #1-2:RET,296,113 stick
+<pre><code>show #1/A:296,113,RET atoms
+style #1/A:296,113,RET stick
+show #2/A:296,113,RET atoms
+style #2/A:296,113,RET stick
+transparency #1 #2 70 target c
+view :RET
 </code></pre>
-<figure><img loading="lazy" alt="Retinal, Lys296 and Glu113 in both structures" src="img/rhodopsin/s5_pocket.webp" /><figcaption>Retinal, Lys296 and Glu113 in both structures</figcaption></figure>
+<figure><img loading="lazy" alt="The retinal pocket of both structures through transparent cartoons" src="img/rhodopsin/s5_pocket.webp" /><figcaption>The retinal pocket of both structures through transparent cartoons</figcaption></figure>
 <h3 id="6-measure-the-salt-bridge">6. Measure the salt bridge</h3>
 <blockquote>
-<p>Measure the distances from Lys296 NZ to Glu113 OE1 and OE2 in each structure. Which is closest?</p>
+<p>Show the distances from Lys296 NZ to Glu113 OE1 and OE2 in each structure. Which is closest?</p>
 </blockquote>
+<pre><code>distance #1/A:296@NZ #1/A:113@OE1
+distance #1/A:296@NZ #1/A:113@OE2
+distance #2/A:296@NZ #2/A:113@OE1
+distance #2/A:296@NZ #2/A:113@OE2
+</code></pre>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -88,53 +125,56 @@ style #1-2:RET,296,113 stick
 </tr>
 </tbody>
 </table></div>
-<p>The salt bridge spans 3.45 Å from NZ to OE2 in the dark. In Meta II the closest oxygen is 5.29 Å away. Atom names (NZ, OE1, OE2) worked across the tested models. Larger models also handled "the closest distance between Lys296 and Glu113's side-chain oxygens".</p>
-<figure><img loading="lazy" alt="Lys296 NZ to the nearest Glu113 oxygen: 3.45 Å in the dark, 5.29 Å in Meta II" src="img/rhodopsin/s6_saltbridge.webp" /><figcaption>Lys296 NZ to the nearest Glu113 oxygen: 3.45 Å in the dark, 5.29 Å in Meta II</figcaption></figure>
+<p>The salt bridge spans 3.45 Å from NZ to OE2 in the dark. In Meta II the closest oxygen is 5.29 Å away. Asked to "measure" instead of "show", a model may compute the distances without drawing them.</p>
+<figure><img loading="lazy" alt="Four distance lines between Lys296 and Glu113" src="img/rhodopsin/s6_saltbridge.webp" /><figcaption>Four distance lines between Lys296 and Glu113</figcaption></figure>
 <h3 id="7-measure-the-helix-6-shift">7. Measure the helix 6 shift</h3>
 <blockquote>
 <p>Measure the distance between the CA atoms of residue 251 in the two structures.</p>
 </blockquote>
 <p>The shift is 7.08 Å at residue 251, near the cytoplasmic end of helix 6, which swings out on activation.</p>
-<figure><img loading="lazy" alt="Residue 251 CA in both structures, 7.08 Å apart" src="img/rhodopsin/s7_tm6.webp" /><figcaption>Residue 251 CA in both structures, 7.08 Å apart</figcaption></figure>
 <h3 id="8-color-by-residue-displacement">8. Color by residue displacement</h3>
 <blockquote>
-<p>Color the active structure by how far each residue moved from the dark state, and tell me which residue moved the most.</p>
+<p>Make the cartoons solid again, then color the active structure by how far each residue moved from the dark state, and tell me which residue moved the most.</p>
 </blockquote>
-<p>Pellaeon superimposes the structures and colors 3PXO by CA shift from grey (no shift) through gold and orange to red (6 Å or more). 91 of 326 residues moved more than 2 Å. The largest shift, 15.0 Å, is at Gln236, where helices 5 and 6 meet. In the dark state it is in a loop; in Meta II it ends a longer helix 5. The dark structure is hidden so the colors are easy to see; <code>show #1 models</code> brings it back.</p>
-<figure><img loading="lazy" alt="3PXO colored by how far each residue moved; Gln236 moved most" src="img/rhodopsin/s8_moved.webp" /><figcaption>3PXO colored by how far each residue moved; Gln236 moved most</figcaption></figure>
+<p>Pellaeon makes the cartoons opaque, colors 3PXO by CA shift from grey (no shift) through gold and orange to red (6 Å or more), adds a color key and hides the dark structure. 91 of 326 residues moved more than 2 Å. The largest shift, 15.0 Å, is at Gln236, where helices 5 and 6 meet. In the dark state it is in a loop; in Meta II it ends a longer helix 5. <code>show #1 models</code> brings the dark structure back.</p>
+<figure><img loading="lazy" alt="3PXO colored by how far each residue moved, with the color key" src="img/rhodopsin/s8_moved.webp" /><figcaption>3PXO colored by how far each residue moved, with the color key</figcaption></figure>
 <h3 id="9-morph-between-the-states">9. Morph between the states</h3>
 <blockquote>
 <p>Make a morph from #1 to #2.</p>
 </blockquote>
 <pre><code>morph #1,2
+coordset #6 1,51
 </code></pre>
-<p>Model #3 plays once and stops at the active state.</p>
-<p>Save the morph as a movie.</p>
+<p>The morph is a new model that plays once and stops at the active state. Its number depends on what is already open (here #6), so the requests below call it "the morph". ChimeraX hides the two input structures, and Pellaeon hides the color key with them.</p>
 <blockquote>
-<p>Record a movie of #3 playing and save it as ~/Desktop/rhodopsin_morph.mp4</p>
+<p>Record a movie of the morph playing and save it as ~/Desktop/rhodopsin_morph.mp4</p>
 </blockquote>
 <pre><code>movie record
-coordset #3 1,51
+coordset #6 1,51
 wait 51
 movie encode ~/Desktop/rhodopsin_morph.mp4
 </code></pre>
 <p>Pellaeon asks for confirmation because <code>movie</code> writes a file.</p>
 <p>The morph is a straight-line interpolation between the two structures, not a simulation of the real pathway.</p>
-<figure><img loading="lazy" alt="A frame halfway through the morph" src="img/rhodopsin/s9_morph.webp" /><figcaption>A frame halfway through the morph</figcaption></figure>
-<h3 id="10-inspect-the-morph">10. Inspect the morph</h3>
-<p>Color and measure the morph like the other structures. Colors stay fixed. Distances update each frame.</p>
+<figure><img loading="lazy" alt="The morph in its starting colors" src="img/rhodopsin/s9_morph.webp" /><figcaption>The morph in its starting colors</figcaption></figure>
+<h3 id="10-watch-it-happen">10. Watch it happen</h3>
+<p>Color and measure the morph like the other structures, turn it on its side and record it again. Colors stay fixed; distances update each frame.</p>
 <blockquote>
-<p>Color #3 by how far each residue moved from #1.</p>
-<p>Show the retinal, Lys296 and Glu113 as sticks in #3.</p>
-<p>Measure Lys296 NZ to Glu113 OE1 and OE2 in #3.</p>
-<p>Play #3 again.</p>
+<p>Color the morph by how far each residue moved from #1.</p>
+<p>Show the retinal, Lys296 and Glu113 as sticks in the morph.</p>
+<p>Show the distances from Lys296 NZ to Glu113 OE1 and OE2 in the morph, so they change as it plays.</p>
+<p>Turn the view so we look at the morph from the side, with the helices standing upright.</p>
+<p>Record a movie of the morph playing and save it as ~/Desktop/rhodopsin_final.mp4</p>
 </blockquote>
-<pre><code>coordset #3 1,51
+<pre><code>coordset #6 1
+movie record supersample 3
+coordset #6 1,51
+wait 51
+movie encode ~/Desktop/rhodopsin_final.mp4 quality high
 </code></pre>
-<p>The red cytoplasmic ends of helices 5 and 6 swing out. At their junction, Gln236 moves 15.0 Å. Retinal straightens in the pocket. Distances go from 3.71 and 3.45 Å in the dark to 5.29 and 6.83 Å in Meta II. The closest oxygen changes from OE2 to OE1 as the salt bridge breaks.</p>
-<figure class="vid"><video controls muted playsinline preload="none" poster="img/rhodopsin/rhodopsin_morph.jpg" aria-label="Rhodopsin morphing from the dark state to Meta II and back, colored by displacement, 6 seconds"><source src="img/rhodopsin/rhodopsin_morph.mp4" type="video/mp4"><track kind="captions" srclang="en" label="English" src="img/rhodopsin/rhodopsin_morph.vtt"></video><figcaption>The morph colored by how far each residue moved, from the dark state to Meta II and back.</figcaption></figure>
-
-<figure class="vid"><video controls muted playsinline preload="none" poster="img/rhodopsin/rhodopsin_pocket.jpg" aria-label="The retinal pocket during the morph, 6 seconds"><source src="img/rhodopsin/rhodopsin_pocket.mp4" type="video/mp4"><track kind="captions" srclang="en" label="English" src="img/rhodopsin/rhodopsin_pocket.vtt"></video><figcaption>The retinal pocket during the morph. The two distances are shown in the corner here; in ChimeraX each dashed line carries its own label, and the two labels overlap.</figcaption></figure>
+<figure><img loading="lazy" alt="The morph from the side, colored by displacement" src="img/rhodopsin/s10_side.webp" /><figcaption>The morph from the side, colored by displacement</figcaption></figure>
+<p>The red cytoplasmic end of helix 6 swings out, and Gln236, at the junction of helices 5 and 6, moves 15.0 Å. Inside, the distances go from 3.71 and 3.45 Å in the dark to 5.29 and 6.83 Å in Meta II; the closest oxygen changes from OE2 to OE1 as the salt bridge breaks.</p>
+<figure class="vid"><video controls muted playsinline preload="none" poster="img/rhodopsin/rhodopsin_morph.jpg" aria-label="Rhodopsin morphing from the dark state to Meta II, colored by displacement, 2 seconds"><source src="img/rhodopsin/rhodopsin_morph.mp4" type="video/mp4"><track kind="captions" srclang="en" label="English" src="img/rhodopsin/rhodopsin_morph.vtt"></video><figcaption>The movie Pellaeon recorded in step 10: the morph from the dark state to Meta II, colored by how far each residue moved.</figcaption></figure>
 
 <h2 id="see-also">See also</h2>
 <p>Rhodopsin is a class A GPCR. To compare active and inactive structures across human class A GPCRs, see <a href="https://tggr-lab.github.io/GPCompaRe/">GPCompaRe</a>.</p>
@@ -154,7 +194,7 @@ movie encode ~/Desktop/rhodopsin_morph.mp4
 <p><strong>UCSF ChimeraX.</strong> Molecular graphics and analyses performed with UCSF ChimeraX, developed by the Resource for Biocomputing, Visualization, and Informatics at the University of California, San Francisco, with support from National Institutes of Health. Meng EC, et al. <em>Protein Sci</em> 32:e4792 (2023).</p>
 <p>Made with Pellaeon (<a href="https://doi.org/10.5281/zenodo.23395411">doi:10.5281/zenodo.23395411</a>).</p></article></div></main>
 <script>(function(){function sync(){var open=window.innerWidth>=820;document.querySelectorAll(".toc details").forEach(function(d){if(open)d.setAttribute("open","");else d.removeAttribute("open");});}sync();window.addEventListener("resize",sync);})();</script>
-<footer><div class="in">Pellaeon v0.3.1 · <a href="https://doi.org/10.5281/zenodo.23395411" title="Amir, Y. Pellaeon: an AI assistant for UCSF ChimeraX. Zenodo. https://doi.org/10.5281/zenodo.23395411">Cite: doi:10.5281/zenodo.23395411</a> · MIT license · Named after Gilad Pellaeon, captain of the <i>Chimaera</i>. Not affiliated with UCSF. · <a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxpellaeon">ChimeraX Toolshed</a> · <a href="https://github.com/tggr-lab/pellaeon/releases">Releases</a><br><span class="credits"><a href="https://github.com/tggr-lab" title="Translational Genetics and Genomics Research Lab"><img class="lab" src="img/tggr.png" alt="TGGR Lab"></a><span>Made by <a href="https://github.com/YAMIR-1138">Yam Amir</a> at the <a href="https://github.com/tggr-lab">TGGR Lab</a>.</span></span></div></footer>
+<footer><div class="in">Pellaeon v0.3.2 · <a href="https://doi.org/10.5281/zenodo.23395411" title="Amir, Y. Pellaeon: an AI assistant for UCSF ChimeraX. Zenodo. https://doi.org/10.5281/zenodo.23395411">Cite: doi:10.5281/zenodo.23395411</a> · MIT license · Named after Gilad Pellaeon, captain of the <i>Chimaera</i>. Not affiliated with UCSF. · <a href="https://cxtoolshed.rbvi.ucsf.edu/apps/chimeraxpellaeon">ChimeraX Toolshed</a> · <a href="https://github.com/tggr-lab/pellaeon/releases">Releases</a><br><span class="credits"><a href="https://github.com/tggr-lab" title="Translational Genetics and Genomics Research Lab"><img class="lab" src="img/tggr.png" alt="TGGR Lab"></a><span>Made by <a href="https://github.com/YAMIR-1138">Yam Amir</a> at the <a href="https://github.com/tggr-lab">TGGR Lab</a>.</span></span></div></footer>
 <script>
 (function(){
   document.querySelectorAll(".demo-panel").forEach(function(panel){

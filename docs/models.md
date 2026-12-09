@@ -16,6 +16,10 @@ Scores are from Pellaeon's own request sets, run through the real panel and chec
 
 The ChatGPT sign-in also lists the gpt-6.1 and gpt-6.2 models; `gpt-6.1-terra` and `gpt-6.2-sol` are scored only on the questions with a computed answer. ChatGPT sometimes refuses a request as "possible biological risk" on ordinary structural biology, seen with SARS-CoV-2 spike and nanobody structures. That refusal comes from the provider; another model or provider handles the same request.
 
+## Pellaeon 0.3.2 (December 2026)
+
+0.3.2 fixes morphs, movies and a few command repairs (see the changelog); the table below is from 0.3.1. On 0.3.2, Gemini `gemini-flash-lite-latest` passed 139 of the 152 everyday requests, as on 0.3.1, and `gpt-6-luna` passed the 30-request check set twice. The local models were not rerun.
+
 ## Pellaeon 0.3.1 (December 2026)
 
 Everyday requests: the 152 below, once per model (Luna twice). Measured questions: 27 questions about an open structure ("how many glycines in chain A", "closest approach of the ligand to Lys 48"), three repeats per model. The same sets were run on 0.3.0 for comparison.

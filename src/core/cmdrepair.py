@@ -6,11 +6,12 @@ Edits, each from commands models wrote that ChimeraX refused:
 - enum value without its keyword: `volume #2 level 1.0 mesh` -> `volume #2 level 1.0 style mesh`
 - a spec in the wrong place: `color byhetero :BTN` -> `color :BTN byhetero`, `volume hide #1` -> `volume #1 hide`,
   `cartoon suppressBackbone false #1` -> `cartoon #1 suppressBackbone false`
-- a spec followed by a class word: `coulombic #1 protein` -> `coulombic #1 & protein`
+- a spec followed by a class word: `coulombic #1 protein` -> `coulombic #1 & protein`, `hide #1 ~protein` -> `hide #1 & ~protein`
 - a residue list with a colon on later items: `#1-2:RET,:296,:113` -> `#1-2:RET,296,113`, `#3/A:296,113,:RET`
   -> `#3/A:296,113,RET`
 - a model list with a # on every id: `morph #1,#2` -> `morph #1,2`
 - an empty chain before a residue: `#3/:RET,296,113` -> `#3:RET,296,113` (`/:` never parses)
+- a residue list in parentheses with a colon on every item: `#2 & (:BMA,:NAG,:PLM)` -> `#2 & :BMA,NAG,PLM`
 A candidate that puts two specs side by side is never offered: ChimeraX reads `~/A #1` as a union (all of #1)."""
 from __future__ import annotations
 
@@ -78,8 +79,8 @@ def candidates(text: str, enum_owners: Callable[[str], List[str]], command_words
     if not _has_zone(toks):
         for i in range(1, len(toks) - 1):
             a, b = toks[i], toks[i + 1]
-            if a[:1] in "#/:@" and b.lower() in _CLASSES:
-                out.append(("join", " ".join(toks[:i] + [a, "&", b] + toks[i + 2:])))
+            if a[:1] in "#/:@" and (b.lower() in _CLASSES or (b[:1] == "~" and b[1:].lower() in _CLASSES)):
+                out.append(("join", " ".join(toks[:i] + [a, "&", b] + toks[i + 2:])))   # `#1 ~protein` too
     # 4. a model list with a # on every id: `morph #1,#2` -> `morph #1,2` (the same models, ChimeraX's spelling)
     for i in range(start, len(toks)):
         if re.fullmatch(r"#\d+(?:\.\d+)*(?:,#\d+(?:\.\d+)*)+", toks[i]):
@@ -99,6 +100,13 @@ def candidates(text: str, enum_owners: Callable[[str], List[str]], command_words
             new = toks[:i] + [toks[i].replace("/:", ":", 1)] + toks[i + 1:]
             if not _adjacent_specs(new):
                 out.append(("chain", " ".join(new)))
+    # 7. a residue list in parentheses, a colon on every item: `hide #2 & (:BMA,:NAG,:PLM)` -> `hide #2 & :BMA,NAG,PLM`
+    for i in range(start, len(toks)):
+        m = re.fullmatch(r"\((:[A-Za-z0-9]+(?:-\d+)?(?:,:?[A-Za-z0-9]+(?:-\d+)?)*)\)", toks[i])
+        if m:
+            new = toks[:i] + [":" + m.group(1)[1:].replace(",:", ",")] + toks[i + 1:]
+            if not _adjacent_specs(new):
+                out.append(("list", " ".join(new)))
     return out
 
 

@@ -140,6 +140,9 @@ _RES_ATTR_RE = re.compile(r"(?:(?<![@:]):(?![:@])|(?<![@:\w]))" + _RES_ATTRS + r
 _ANY_RES_ATTR_RE = re.compile(r"(?<![@:]):(?![:@])([A-Za-z_][A-Za-z0-9_]*)\s*" + _OP + r"\s*" + _NUM + r"(?![\w.])")
 _SPEC_WORDS = ("select", "show", "hide", "color", "colour", "style", "label", "cartoon", "transparency", "view", "surface",
                "delete", "info", "rainbow", "size", "contacts", "hbonds", "clashes", "distance", "angle", "cofr", "zone", "sel")
+_CHAIN_CLASS_RE = re.compile(r"(#\d+(?:\.\d+)*)/[A-Za-z0-9,]+\s*&\s*(\(?(?:ligand|ions|solvent)\b)", re.I)
+_CLASS_LIST_RE = re.compile(r"(?<![\w:@#/])(?:protein|nucleic|ligand|solvent|ions|backbone|sidechain|helix|strand|coil)"
+                            r"(?:\s*,\s*(?:protein|nucleic|ligand|solvent|ions|backbone|sidechain|helix|strand|coil))+(?![\w])", re.I)
 _SPEC_LIST_RE = re.compile(r",\s*(?=[#/])")          # `#1/A:25, #1/B:25` or `/A:25,/B:25`: ChimeraX wants a space
 _INFO_SPEC_RE = re.compile(r"^(info)\s+(?=[#/:])(\S+)\s*$", re.I)
 _MM_SHOW_RE = re.compile(r"\s+show(?:Alignment)?\s+(?:true|t|1|yes)\b", re.I)
@@ -258,6 +261,34 @@ def rewrite(command: str, request: str = "") -> Tuple[str, List[str]]:
     if new != cmd:
         notes.append("DNA/RNA/protein is a class, not a chain id")
         cmd = new
+    if word in _SPEC_WORDS:
+        # `hide ligand,ions`: classes are joined with |, a comma is refused
+        def joined(mm):
+            body = " | ".join(re.split(r"\s*,\s*", mm.group(0)))
+            # after `&` the list needs parentheses: `#1 & ligand | ions` is (#1 & ligand) | the ions of every model
+            return "(%s)" % body if re.search(r"&\s*$", mm.string[:mm.start()]) else body
+        new = _outside_quotes(cmd, lambda t: _CLASS_LIST_RE.sub(joined, t))
+        if new != cmd:
+            notes.append("classes are joined with |, not commas")
+            cmd = new
+    if word == "hide" and not re.search(r"\bchains?\b|/[A-Za-z0-9]", request or "", re.I):
+        # "hide the ligands in 3pxo": a chain the model added (`#2/A & ligand`) left the sugars of the other chains
+        new = _outside_quotes(cmd, lambda t: _CHAIN_CLASS_RE.sub(lambda mm: "%s & %s" % (mm.group(1), mm.group(2)), t))
+        if new != cmd and request:
+            notes.append("the request names no chain; the class covers the whole model")
+            cmd = new
+    if word == "movie":
+        # `movie record` takes an image format (JPEG, PNG, PPM) and no quality; `movie encode x.mp4 format mp4` is refused
+        # (the .mp4 suffix already gives h264). A refused encode left the recorder running and every retry failed.
+        mm = re.match(r"^movie\s+(record|encode)\b", cmd, re.I)
+        if mm:
+            sub = mm.group(1).lower()
+            bad = (r"\s+(?:quality\s+\S+|format\s+(?!(?:jpe?g|png|ppm)\b)\S+)" if sub == "record" else r"\s+format\s+mp4\b")
+            new = re.sub(bad, "", cmd, flags=re.I)
+            if new != cmd:
+                notes.append("`movie record` takes only an image format; `movie encode` picks the video format from the file name"
+                             if sub == "record" else "`format mp4` is not a format; the .mp4 name gives h264")
+                cmd = new
     return cmd, notes
 
 

@@ -2,6 +2,17 @@
 
 Notes for earlier versions are on the [releases page](https://github.com/tggr-lab/pellaeon/releases).
 
+## 0.3.2 (2026-12-09)
+
+Fixes found by running the rhodopsin tutorial as one chat, start to end, on Gemini Flash-Lite.
+
+- A morph of two structures whose residues differ (a ligand numbered differently, a missing loop) no longer drops those residues: `same true` is used only when the residues match.
+- "Color the morph by how far each residue moved from #1": with both models named, Pellaeon runs the comparison itself, and a later recolor in the same reply (by B-factor, which is zero in a morph) is dropped. A morph still on its first frame (identical to #1) is compared at its last frame.
+- Superimposing two structures keeps their colors; only a request to color by displacement recolors them. A color key and title made for a structure hide while that structure is hidden (a morph hides its inputs) and come back with it.
+- "Hide the ligands in 3pxo" hides them in every chain, not only in chain A, unless the request names a chain.
+- More commands that ChimeraX refuses are repaired: `hide ligand,ions` (classes joined with commas), `hide #1 ~protein`, a residue list written as `(:BMA,:NAG)`, `movie record` with a video format or quality, and `movie encode format mp4`. A recording left running by a refused command is stopped before a new one starts.
+- A residue styled as sticks but not shown is shown first; a style of a whole model after a show of something else is left as written.
+
 ## 0.3.1 (2026-12-08)
 
 More of the work moves from the model into Pellaeon. The model reads what you want and writes the reply; Pellaeon computes, checks and repairs where a rule can decide, and steps aside when it cannot.
